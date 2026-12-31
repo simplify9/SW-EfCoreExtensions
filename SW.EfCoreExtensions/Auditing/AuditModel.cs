@@ -42,10 +42,9 @@ namespace SW.EfCoreExtensions
         /// <summary>The CLR types this model audits, roots included.</summary>
         public IReadOnlyList<Type> AuditedTypes => Entities.Select(e => e.ClrType).ToList();
 
-        /// <summary>The audit name of a root's CLR type.</summary>
+        /// <summary>The audit name of a root's CLR type; null when the type isn't a root of this model.</summary>
         public string RootName(Type clrType) =>
-            Entities.FirstOrDefault(e => e.Root != null && e.ClrType.IsAssignableFrom(clrType))?.Name
-            ?? throw new InvalidOperationException($"{clrType.Name} is not a root of this audit model.");
+            Entities.FirstOrDefault(e => e.Root != null && e.ClrType.IsAssignableFrom(clrType))?.Name;
 
         AuditModel() { }
 
