@@ -25,6 +25,16 @@ namespace SW.EfCoreExtensions
                         Owned(listing, entity, model, navigation, navigation.Name);
                 }
 
+                foreach (var path in entity.Configuration.With)
+                {
+                    var value = entity.EntityType.FindNavigation(path[..path.IndexOf('.')]).TargetEntityType.FindProperty(path[(path.IndexOf('.') + 1)..]);
+                    listing.Add(path, entity.Configuration.FieldName(path), value.ClrType, true);
+                }
+
+                foreach (var member in entity.Configuration.Root == null ? Enumerable.Empty<ResolvedEntity>()
+                             : model.Entities.Where(e => e.Paths.Any(p => p.Root == entity.Configuration.Root && e.IsMember(p))))
+                    listing.Fields[member.Name + "Count"] = new AuditVocabularyEntry(null, null, null, "counts?");
+
                 if (entity.Configuration.Root?.CreatedByImport == true)
                     foreach (var child in model.Entities.Where(e => e != entity && e.Paths.Any(p => p.Root == entity.Configuration.Root)))
                         listing.Fields[child.Name + "Count"] = new AuditVocabularyEntry(null, null, null, "integer?");

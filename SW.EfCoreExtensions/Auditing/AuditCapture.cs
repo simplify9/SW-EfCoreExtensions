@@ -326,23 +326,34 @@ namespace SW.EfCoreExtensions
             foreach (var group in walks.GroupBy(w => w.Raw))
             {
                 var raw = group.Key;
-                foreach (var byPath in group.GroupBy(w => w.Path))
+                var places = group.GroupBy(w => w.Path).Select(byPath =>
                 {
                     var current = byPath.FirstOrDefault(w => !w.Original || raw.Entry.State == EntityState.Deleted)?.Target;
-                    var before = byPath.FirstOrDefault(w => w.Original && raw.Entry.State != EntityState.Deleted)?.Target;
+                    var moved = raw.Entry.State == EntityState.Deleted ? null : byPath.FirstOrDefault(w => w.Original);
+                    return (Path: byPath.Key, Before: moved == null ? current : moved.Target, Current: current);
+                }).ToList();
+                var owners = places.Where(p => !raw.Entity.IsMember(p.Path) && !raw.Entity.IsOtherwise(p.Path)).ToList();
 
-                    if (before == null || SameRoot(before, current))
+                foreach (var (path, wasIn, isIn) in places)
+                {
+                    var (before, current) = (wasIn, isIn);
+                    if (raw.Entity.IsOtherwise(path))
                     {
-                        if (current != null)
-                            Changes(SetFor(current)).Add(raw.ToChange(raw.Operation, byPath.Key, temporaryFields, this));
+                        if (owners.Any(p => p.Before != null)) before = null;
+                        if (owners.Any(p => p.Current != null)) current = null;
+                    }
+
+                    if (SameRoot(before, current))
+                    {
+                        if (current != null && !(raw.Operation == AuditOperation.Modified && raw.Entity.IsMember(path)))
+                            Changes(SetFor(current)).Add(raw.ToChange(raw.Operation, path, temporaryFields, this));
                         continue;
                     }
 
-                    // Moved between roots, or detached from one (a nulled foreign key): it left the
+                    // Moved between roots, attached to one or detached from it (a foreign key set or nulled): it left the
                     // old root and joined the new one.
-                    Changes(SetFor(before)).Add(raw.Detached(AuditOperation.Removed, byPath.Key, this));
-                    if (current != null)
-                        Changes(SetFor(current)).Add(raw.Detached(AuditOperation.Added, byPath.Key, this));
+                    if (before != null) Changes(SetFor(before)).Add(raw.Detached(AuditOperation.Removed, path, this));
+                    if (current != null) Changes(SetFor(current)).Add(raw.Detached(AuditOperation.Added, path, this));
                 }
             }
 
@@ -359,6 +370,7 @@ namespace SW.EfCoreExtensions
                     }
                 changes.RemoveAll(c => c.Operation == AuditOperation.Modified && c.Fields.Count == 0 && c.Masked.Count == 0);
                 CountImported(set, changes);
+                CountMembers(set, changes);
                 if (changes.Count == 0) continue;
 
                 changes.Sort((a, b) =>
@@ -393,6 +405,35 @@ namespace SW.EfCoreExtensions
             foreach (var children in changes.Where(c => c != own).GroupBy(c => c.Entity))
                 fields[children.Key + "Count"] = new AuditFieldChange(null, children.Count());
             changes.RemoveAll(c => c != own);
+        }
+
+        /// <summary>Very many rows that joined or left one root at once are a number, not a list.</summary>
+        void CountMembers(AuditChangeSet set, List<AuditChange> changes)
+        {
+            foreach (var entity in model.Entities)
+            {
+                if (!entity.Configuration.MemberOf.TryGetValue(set.RootConfiguration.Entity.ClrType, out var limit)) continue;
+                var members = changes.Where(c => c.Entity == entity.Name).ToList();
+                if (members.Count <= limit) continue;
+
+                var own = changes.FirstOrDefault(c => c.Entity == set.Root);
+                if (own == null)
+                {
+                    changes.Insert(0, own = new AuditChange(set.Root, AuditOperation.Modified, new Dictionary<string, AuditFieldChange>(StringComparer.Ordinal)) { Entry = set.RootEntry });
+                    if (set.RootEntry == null) own.Key = RootKeyOf(set);
+                }
+                ((Dictionary<string, AuditFieldChange>)own.Fields)[entity.Name + "Count"] = new AuditFieldChange(null, new AuditRowCounts(
+                    members.Count(c => c.Operation == AuditOperation.Added), 0, members.Count(c => c.Operation == AuditOperation.Removed)));
+                changes.RemoveAll(c => c.Entity == entity.Name);
+            }
+        }
+
+        /// <summary>The key of a root that isn't loaded, as its own change would have it.</summary>
+        IReadOnlyDictionary<string, object> RootKeyOf(AuditChangeSet set)
+        {
+            var pk = model.Model.FindEntityType(set.RootConfiguration.Entity.ClrType).FindPrimaryKey().Properties;
+            var values = set.RootId as object[] ?? new[] { set.RootId };
+            return pk.Zip(values).ToDictionary(p => p.First.Name, p => p.Second, StringComparer.Ordinal);
         }
 
         static List<AuditChange> Changes(AuditChangeSet set) => (List<AuditChange>)set.Changes;
@@ -444,15 +485,31 @@ namespace SW.EfCoreExtensions
                             var none = entity.Configuration.Rules.GetValueOrDefault(property.Name)?.WhenNone;
                             raw.Writer.Write(property.Name, name, value.OriginalValue ?? none?.Invoke(entry.Entity),
                                 value.CurrentValue == null ? none?.Invoke(entry.Entity) : Snapshot(property, value.CurrentValue));
+                            if (value.IsTemporary) raw.TemporaryFields.Add((name, property.Name)); // it now points at a record this save adds
                         }
                         break;
                 }
             }
 
+            if (entry.State is EntityState.Added or EntityState.Deleted)
+                foreach (var (path, name, value) in WithOf(entity, entry))
+                    raw.Write(path, name, entry.State == EntityState.Deleted ? value : null, entry.State == EntityState.Deleted ? null : value);
+
             raw.Label = Join(entity.Configuration.LabelProperties, entry, operation == AuditOperation.Removed);
             if (entity.Configuration.MatchProperties != null)
                 raw.MatchKey = Join(MatchProperties(entity), entry, operation == AuditOperation.Removed) ?? "";
             return raw;
+        }
+
+        /// <summary>The declared values of the records a row points at, those that are loaded.</summary>
+        static IEnumerable<(string Path, string Name, object Value)> WithOf(ResolvedEntity entity, EntityEntry entry)
+        {
+            foreach (var path in entity.Configuration.With)
+            {
+                var dot = path.IndexOf('.');
+                if (entry.Reference(path[..dot]).TargetEntry is not { } target) continue;
+                yield return (path, entity.Configuration.FieldName(path), target.Property(path[(dot + 1)..]).CurrentValue);
+            }
         }
 
         /// <summary>
@@ -1051,6 +1108,7 @@ namespace SW.EfCoreExtensions
             public AuditChange Detached(AuditOperation operation, AuditRootPath path, AuditCapture capture)
             {
                 var writer = new AuditFieldWriter(Entity.Configuration, capture.model.Configuration);
+                var temporary = new List<(string Field, string Property)>();
                 foreach (var property in Entry.Metadata.GetProperties())
                 {
                     if (!Entity.IsAudited(property, capture.model.Configuration)) continue;
@@ -1058,8 +1116,12 @@ namespace SW.EfCoreExtensions
                     var name = Entity.Configuration.FieldName(property.Name);
                     if (operation == AuditOperation.Removed) writer.Write(property.Name, name, value.OriginalValue, null);
                     else writer.Write(property.Name, name, null, Snapshot(property, value.CurrentValue));
+                    if (operation == AuditOperation.Added && value.IsTemporary) temporary.Add((name, property.Name));
                 }
+                foreach (var (from, name, value) in WithOf(Entity, Entry))
+                    writer.Write(from, name, operation == AuditOperation.Removed ? value : null, operation == AuditOperation.Removed ? null : value);
                 var change = New(operation, path, writer, capture);
+                foreach (var (field, property) in temporary) capture.temporaryFields.Add((change, field, Entry, property));
                 if (operation == AuditOperation.Removed)
                     change.Key = KeyOf(Entry, original: true);
                 return change;
