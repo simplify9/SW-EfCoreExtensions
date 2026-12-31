@@ -350,7 +350,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                 new AuditChange("pricelist", AuditOperation.Modified, new Dictionary<string, AuditFieldChange>
                 {
                     ["fee"] = new(5m, 6m), ["password"] = new("old-secret", "new-secret"),
-                }),
+                }, masked: new[] { "keptElsewhere" }),
             });
             await capture.BumpVersionsAsync();
             var set = capture.Complete().Single();
@@ -358,7 +358,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
 
             Assert.AreEqual((1, "PL-1", 1L), (set.RootId, set.RootKey, set.Version));
             CollectionAssert.AreEqual(new[] { "fee" }, set.Changes.Single().Fields.Keys.ToArray());
-            Assert.AreEqual("password", set.Changes.Single().Masked.Single());
+            CollectionAssert.AreEqual(new[] { "keptElsewhere", "password" }, set.Changes.Single().Masked.ToArray());
         }
 
         [TestMethod]

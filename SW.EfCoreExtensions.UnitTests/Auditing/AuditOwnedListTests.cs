@@ -21,6 +21,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         public string Name { get; set; }
         public List<Agreement> Agreements { get; set; } = new();
         public BuyerForm Form { get; set; }
+        public BuyerForm OldForm { get; set; }
     }
 
     public class Agreement
@@ -49,7 +50,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             a.Root<Buyer>("buyer", title: b => b.Name);
             a.Root<Tariff>("tariff");
             a.Entity<Agreement>("agreement").Label(x => x.Service).MatchBy(x => x.Service);
-            a.Entity<FormField>("field").Label(f => f.Name).MatchBy(f => f.Name);
+            a.Entity<FormField>("field").Label(f => f.Name).MatchBy(f => f.Name).NamedIn("OldForm.Fields", "oldField");
         });
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -67,6 +68,11 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                     agreement.HasOne<Tariff>().WithMany().HasForeignKey(x => x.TariffId);
                 });
                 b.OwnsOne(x => x.Form, form =>
+                {
+                    form.ToJson();
+                    form.OwnsMany(f => f.Fields);
+                });
+                b.OwnsOne(x => x.OldForm, form =>
                 {
                     form.ToJson();
                     form.OwnsMany(f => f.Fields);
@@ -153,6 +159,31 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             Assert.ThrowsException<InvalidOperationException>(() => AuditModel.Configure(a => a.Root<Buyer>("buyer").Within<Tariff>()));
             var gone = await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => db.ChangeTracker.CaptureChangeSetsAsync(Model(a => a.Within<FormField>())));
             StringAssert.Contains(gone.Message, "(FormField)");
+        }
+
+        [TestMethod]
+        public async Task A_class_owned_in_two_lists_has_a_name_in_each()
+        {
+            var sets = await Edit(b =>
+            {
+                b.Form = new BuyerForm { Title = "Order", Fields = { new FormField { Name = "ref", Required = true } } };
+                b.OldForm = new BuyerForm { Title = "Order", Fields = { new FormField { Name = "weight" } } };
+            });
+
+            Assert.AreEqual("buyer ACME: Modified buyer  [oldForm.title >Order]; Removed field weight [name weight>, required False>]; " +
+                            "Modified field ref [required False>True]; Added oldField weight [name >weight, required >False]", Say(sets.Single()));
+            using (var db = Db())
+                CollectionAssert.IsSubsetOf(new[] { "buyer\tfield\trequired\tboolean", "buyer\toldField\trequired\tboolean" },
+                    OwnedListDbContext.Audit.Describe(db.Model).Select(l => l.ToString()).ToArray());
+
+            await using var other = Db();
+            (await other.Set<Buyer>().SingleAsync()).Name = "Acme Ltd";
+            var wrong = await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => other.ChangeTracker.CaptureChangeSetsAsync(AuditModel.Configure(a =>
+            {
+                a.Root<Buyer>("buyer");
+                a.Entity<FormField>("field").NamedIn("Form.Lines", "line");
+            })));
+            StringAssert.Contains(wrong.Message, "Form.Lines");
         }
 
         [TestMethod]

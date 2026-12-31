@@ -114,7 +114,7 @@ namespace SW.EfCoreExtensions
         /// <summary>A handler that names its own fields can't write a secret by mistake either.</summary>
         void Mask(AuditChange change)
         {
-            var entity = model.Entities.FirstOrDefault(e => e.Configuration.Name == change.Entity)?.Configuration;
+            var entity = model.Entities.FirstOrDefault(e => e.Name == change.Entity)?.Configuration;
             if (entity == null) return;
             var secret = entity.Rules.Where(r => r.Value.Secret).Select(r => entity.FieldName(r.Key)).ToHashSet(StringComparer.Ordinal);
             var own = entity.Rules.Where(r => r.Value.SecretKey != null).Select(r => (In: entity.FieldName(r.Key) + ".", r.Value.SecretKey)).ToList();
@@ -1065,7 +1065,7 @@ namespace SW.EfCoreExtensions
             {
                 var change = new AuditChange
                 {
-                    Entity = Entity.Configuration.Name,
+                    Entity = Entity.Name,
                     Label = Label,
                     LabelIsTemporary = operation != AuditOperation.Removed
                                        && capture.LabelIsTemporary(Entry),

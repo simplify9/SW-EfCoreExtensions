@@ -34,14 +34,16 @@ namespace SW.EfCoreExtensions
         internal AuditChange() { }
 
         /// <summary>A change the tracker didn't see (a bulk update, raw SQL), for <see cref="AuditCaptureExtensions.RecordChangeSetsAsync"/>.</summary>
+        /// <param name="masked">Secrets that changed, by audit name: also one that is kept somewhere else and has no field here.</param>
         public AuditChange(string entity, AuditOperation operation, IReadOnlyDictionary<string, AuditFieldChange> fields,
-            IReadOnlyDictionary<string, object> key = null, string label = null)
+            IReadOnlyDictionary<string, object> key = null, string label = null, IReadOnlyList<string> masked = null)
         {
             Entity = entity;
             Operation = operation;
             Fields = fields ?? new Dictionary<string, AuditFieldChange>();
             Key = key;
             Label = label;
+            Masked = masked ?? Array.Empty<string>();
         }
 
         /// <summary>The entity's audit name: <c>item</c>, <c>box</c>, or the root's own name.</summary>
