@@ -57,6 +57,7 @@ namespace SW.EfCoreExtensions
         readonly ResolvedAuditModel model;
         readonly List<AuditChangeSet> changeSets = new();
         readonly List<(AuditChange Change, string Field, EntityEntry Entry, string Property)> temporaryFields = new();
+        readonly List<AuditChangeSet> describedByTemporary = new();
         TrackedIndex index;
 
         AuditCapture(DbContext context, ResolvedAuditModel model)
@@ -71,8 +72,9 @@ namespace SW.EfCoreExtensions
         /// <summary>True when no key or field still holds a temporary value, so <see cref="Complete"/> can run now.</summary>
         public bool KeysAreFinal =>
             changeSets.All(s => s.RootEntry == null || !HasTemporaryKey(s.RootEntry))
-            && changeSets.SelectMany(s => s.Changes).All(c => !HasTemporaryKey(c.Entry))
-            && temporaryFields.All(t => !t.Entry.Property(t.Property).IsTemporary);
+            && changeSets.SelectMany(s => s.Changes).All(c => !HasTemporaryKey(c.Entry) && !(c.LabelIsTemporary && LabelIsTemporary(c.Entry)))
+            && temporaryFields.All(t => !t.Entry.Property(t.Property).IsTemporary)
+            && !changeSets.Any(IsDescribedByTemporary);
 
         internal static async Task<AuditCapture> CaptureAsync(ChangeTracker tracker, AuditModel configuration, CancellationToken ct)
         {
@@ -198,6 +200,11 @@ namespace SW.EfCoreExtensions
                 {
                     if (change.Entry != null && change.Key == null)
                         change.Key = KeyOf(change.Entry, change.Operation == AuditOperation.Removed);
+                    if (change.LabelIsTemporary)
+                    {
+                        change.Label = Join(model.Find(change.Entry.Metadata).Configuration.LabelProperties, change.Entry, original: false);
+                        change.LabelIsTemporary = false;
+                    }
                     if (change.ReplacedEntry != null && change.ReplacedKey == null)
                         change.ReplacedKey = KeyOf(change.ReplacedEntry, original: true);
                 }
@@ -222,6 +229,8 @@ namespace SW.EfCoreExtensions
                     fields[field] = current with { New = value.CurrentValue };
             }
             temporaryFields.Clear();
+            foreach (var set in describedByTemporary) Describe(set, p => set.RootEntry.Property(p).CurrentValue, _ => null);
+            describedByTemporary.Clear();
             return changeSets;
         }
 
@@ -582,6 +591,9 @@ namespace SW.EfCoreExtensions
         static object Snapshot(IProperty property, object value) =>
             value == null ? null : property.GetValueComparer().Snapshot(value);
 
+        bool LabelIsTemporary(EntityEntry entry) =>
+            model.Find(entry.Metadata).Configuration.LabelProperties.Any(p => entry.Metadata.FindProperty(p) != null && entry.Property(p).IsTemporary);
+
         static string Join(IReadOnlyList<string> properties, EntityEntry entry, bool original)
         {
             if (properties == null || properties.Count == 0) return null;
@@ -690,6 +702,7 @@ namespace SW.EfCoreExtensions
         {
             foreach (var set in changeSets.Where(s => s.RootEntry != null))
             {
+                if (IsDescribedByTemporary(set)) describedByTemporary.Add(set); // a new record that names another new one
                 var removed = set.RootEntry.State == EntityState.Deleted;
                 Describe(set, p => removed ? set.RootEntry.Property(p).OriginalValue : set.RootEntry.Property(p).CurrentValue,
                     p => set.RootEntry.State == EntityState.Modified ? set.RootEntry.Property(p).OriginalValue : null);
@@ -708,6 +721,9 @@ namespace SW.EfCoreExtensions
                         Describe(set, p => row[type.FindProperty(p)], _ => null);
             }
         }
+
+        static bool IsDescribedByTemporary(AuditChangeSet set) =>
+            set.RootEntry != null && set.RootConfiguration.DescribingProperties.Any(p => set.RootEntry.Property(p).IsTemporary);
 
         static void Describe(AuditChangeSet set, Func<string, object> value, Func<string, object> before)
         {
@@ -1051,6 +1067,8 @@ namespace SW.EfCoreExtensions
                 {
                     Entity = Entity.Configuration.Name,
                     Label = Label,
+                    LabelIsTemporary = operation != AuditOperation.Removed
+                                       && capture.LabelIsTemporary(Entry),
                     Operation = operation,
                     Entry = Entry,
                     Order = Entity.Configuration.Order,

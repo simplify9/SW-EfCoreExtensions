@@ -58,6 +58,7 @@ namespace SW.EfCoreExtensions
 
         /// <summary>A human handle for the entity (a product code, a box number), or null.</summary>
         public string Label { get; internal set; }
+        internal bool LabelIsTemporary { get; set; }
 
         public AuditOperation Operation { get; internal set; }
 
