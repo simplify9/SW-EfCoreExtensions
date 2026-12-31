@@ -709,13 +709,15 @@ namespace SW.EfCoreExtensions
                     byEntityType[type] = new ResolvedEntity { Configuration = entity, EntityType = type, Paths = paths };
                 if (entity.MemberOf.Keys.Concat(entity.Otherwise).FirstOrDefault(root => types.All(t => byEntityType.GetValueOrDefault(t)?.Paths.Any(p => p.Root.Entity.ClrType == root) != true)) is { } far)
                     throw new InvalidOperationException($"No foreign key leads from {entity.ClrType.Name} to {far.Name}.");
+                if (entity.With.FirstOrDefault(p => p.Count(c => c == '.') != 1) is { } deep)
+                    throw new InvalidOperationException($"{entity.ClrType.Name}.{deep} is not a value of a record it points at.");
                 Values(entity.With.Concat(entity.LabelProperties.Concat(entity.MatchProperties ?? Array.Empty<string>()).Where(p => p.Contains('.'))), types.ToArray());
 
                 void Values(IEnumerable<string> paths, params IEntityType[] of)
                 {
                     foreach (var value in paths)
-                        if (value.Split('.') is not [var navigation, var member]
-                            || of.Any(t => t.FindNavigation(navigation) is not { IsCollection: false } to || to.TargetEntityType.FindProperty(member) == null))
+                        if (of.Any(t => value.Split('.')[..^1].Aggregate(t, (at, name) => at?.FindNavigation(name) is { IsCollection: false } to ? to.TargetEntityType : null)
+                                ?.FindProperty(value.Split('.')[^1]) == null))
                             throw new InvalidOperationException($"{entity.ClrType.Name}.{value} is not a value of a record it points at.");
                 }
             }

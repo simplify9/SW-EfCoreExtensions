@@ -44,7 +44,7 @@ public class ShopContext : DbContext
 | `Entity<T>(name)` | An audited entity. The name defaults to the camelCased type name. |
 | `.Label(x => ...)` | Properties that name a row on screen, joined by ` / `. |
 | `.MatchBy(x => ...)` | Folds a removed and an added row with the same values into one modification (below). |
-| `.Label(x => x.Lot.ProductId)`, `.MatchBy(x => new { x.Band.From, x.Order })` | Both also take a value of what the row owns or, when it is loaded, points at. |
+| `.Label(x => x.Lot.ProductId)`, `.MatchBy(x => new { x.Band.From, x.Order })` | Both also take a value of what the row owns or, as far as it is loaded, points at. |
 | `.With(x => new { x.Payment.Reference, x.Payment.PaidOn })` | Values of a record the row points at, written with it when it is added or removed (`payment.reference`), for a record without a history of its own. Only read when it is loaded or new in the same save. |
 | `.Ignore(...)`, `IgnoreProperties(...)` | Leaves properties out of one entity, or of all. Owned members by dotted CLR path: `"ShipTo.Notes"`. Applies to adds as well, so a secret is never written. |
 | `.FieldName(x => x.Prop, "name")` | Pins a field's name, so renaming the C# property doesn't change what history says. By path for a value inside another: `"Prices[].ZIP"`. |

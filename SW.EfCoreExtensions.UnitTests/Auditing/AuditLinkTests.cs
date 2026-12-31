@@ -59,6 +59,16 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         public int Quantity { get; set; }
     }
 
+    /// <summary>Known by where it is, two records away.</summary>
+    public class Find
+    {
+        public int Id { get; set; }
+        public int MoveId { get; set; }
+        public Shelf Shelf { get; set; }
+        public int ShelfId { get; set; }
+        public int Quantity { get; set; }
+    }
+
     public class Rule
     {
         public int Id { get; set; }
@@ -92,6 +102,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             a.Entity<Tag>("tag");
             a.Root<Move>("move");
             a.Entity<MoveLine>("line").Label(l => l.Lot.Product).MatchBy(l => new { l.Lot.Product, l.Lot.Batch }).Reference("Lot.Product", "product");
+            a.Entity<Find>("find").Within<Move>().Label(f => new { Depot = f.Shelf.Hall.DepotId, f.Shelf.Code });
             a.Root<Rule>("rule");
             a.Entity<RuleBand>("band").Label(b => b.From).MatchBy(b => b.From);
             a.Entity<RuleStep>("step").Label(s => new { s.Band.From, s.Order }).MatchBy(s => new { s.Band.From, s.Order });
@@ -104,6 +115,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             modelBuilder.Entity<Depot>();
             modelBuilder.Entity<Move>().HasMany(m => m.Lines).WithOne().HasForeignKey(l => l.MoveId);
             modelBuilder.Entity<MoveLine>().OwnsOne(l => l.Lot);
+            modelBuilder.Entity<Find>().HasOne<Move>().WithMany().HasForeignKey(f => f.MoveId);
             modelBuilder.Entity<Rule>().HasMany(r => r.Bands).WithOne().HasForeignKey(b => b.RuleId);
             modelBuilder.Entity<RuleBand>().HasMany(b => b.Steps).WithOne(s => s.Band).HasForeignKey(s => s.BandId);
         }
@@ -200,6 +212,18 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                 "Removed line P2 [lot.product P2>, quantity 3>]",
                 "Added line P3 [lot.batch >B9, lot.product >P3, quantity >1]",
             }, Say(set), string.Join("\n", Say(set)));
+        }
+
+        [TestMethod]
+        public async Task A_label_may_come_from_further_away_as_far_as_it_is_loaded()
+        {
+            async Task<string> LabelOf(Func<IQueryable<Find>, IQueryable<Find>> load) => (await Edit(async db =>
+                (await load(db.Set<Find>()).SingleAsync()).Quantity++)).Single().Changes.Single().Label;
+
+            await Edit(db => { db.Add(new Find { MoveId = 1, ShelfId = 1 }); return Task.CompletedTask; });
+            Assert.AreEqual("1 / A1", await LabelOf(finds => finds.Include(f => f.Shelf.Hall)));
+            Assert.AreEqual("A1", await LabelOf(finds => finds.Include(f => f.Shelf)));
+            Assert.IsNull(await LabelOf(finds => finds));
         }
 
         [TestMethod]

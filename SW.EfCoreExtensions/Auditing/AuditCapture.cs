@@ -676,10 +676,10 @@ namespace SW.EfCoreExtensions
         /// <summary>A property of a row, or of what it owns or points at: <c>"Lot.ProductId"</c>. Null when that isn't loaded.</summary>
         PropertyEntry ValueAt(EntityEntry entry, string path, bool original)
         {
-            var dot = path.IndexOf('.');
-            if (dot >= 0) entry = Target(entry, path[..dot], index, original);
-            var name = path[(dot + 1)..];
-            return entry?.Metadata.FindProperty(name) == null ? null : entry.Property(name);
+            var names = path.Split('.');
+            foreach (var navigation in names[..^1])
+                if ((entry = Target(entry, navigation, index, original)) == null) return null;
+            return entry.Metadata.FindProperty(names[^1]) == null ? null : entry.Property(names[^1]);
         }
 
         string Join(IReadOnlyList<string> properties, EntityEntry entry, bool original)
