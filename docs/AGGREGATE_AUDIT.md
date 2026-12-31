@@ -32,6 +32,8 @@ public class ShopContext : DbContext
 - **Owned types** (`OwnsOne`, `OwnsMany`, JSON columns) are folded into their owner as dotted fields: `shipTo.city`, `lines[3].sku`.
 - **An owned list can be an entity of its own.** `Entity<Agreement>("agreement").Label(x => x.Service).MatchBy(x => x.Service)` on an `OwnsMany` writes each row as a change, with its label, instead of `agreements[812].tariffId`. It works for a list in its own table and for one inside the owner's JSON, where a row has no key and only the label and match key tell it apart. A class owned in two lists gets a name in each: `.NamedIn("Billing.Contacts", "billingContact")`.
 - **An entity with foreign keys to several roots is in the history of each,** and each names the others: a buyer's agreement shows its tariff in the buyer's history and its buyer in the tariff's. Only the key that leads to the history being read is left out. `.Within<Buyer>()` keeps an entity to the history of the roots it names: a product doesn't need to list every order line that refers to it.
+- **`.MemberOf<Bill>()`: a history of its own elsewhere.** A fee belongs to its job, and is on a bill for a while: the bill's history shows it joining and leaving, not its price changing. More than 200 rows in one save (or the limit you give) become one field of the bill: `feeCount: AuditRowCounts(Added, Modified, Removed)`.
+- **`.Otherwise<Client>()`: only while no other root has it.** A fee without a job is in the client's history, and moves to the job's when it gets one.
 - **The configuration lives outside the EF model on purpose.** Custom model annotations would be written into every migration snapshot.
 
 | Option | Effect |
@@ -40,6 +42,7 @@ public class ShopContext : DbContext
 | `Entity<T>(name)` | An audited entity. The name defaults to the camelCased type name. |
 | `.Label(x => ...)` | Properties that name a row on screen, joined by ` / `. |
 | `.MatchBy(x => ...)` | Folds a removed and an added row with the same values into one modification (below). |
+| `.With(x => new { x.Payment.Reference, x.Payment.PaidOn })` | Values of a record the row points at, written with it when it is added or removed (`payment.reference`), for a record without a history of its own. Only read when it is loaded or new in the same save. |
 | `.Ignore(...)`, `IgnoreProperties(...)` | Leaves properties out of one entity, or of all. Owned members by dotted CLR path: `"ShipTo.Notes"`. Applies to adds as well, so a secret is never written. |
 | `.FieldName(x => x.Prop, "name")` | Pins a field's name, so renaming the C# property doesn't change what history says. By path for a value inside another: `"Prices[].ZIP"`. |
 | `SoftDelete("Deleted")` | A `false → true` change of that flag reads as `Removed`. |
@@ -108,7 +111,7 @@ With `.Json(x => x.Prices, "price", keyBy)`, each added, changed or removed row 
 
 ### Rows that move or get replaced
 
-- **A row moved to another root,** or detached by a nulled optional foreign key, is `Removed` (with its old values) from the root it left, and `Added` to the one it joined.
+- **A row moved to another root,** or attached and detached by an optional foreign key, is `Removed` (with its old values) from the root it left, and `Added` to the one it joined.
 - **A replaced owned value** (assigning a new `Address` instance) is compared with the old one. Only the fields that differ are written, not every column of both.
 - **A replaced row with a match key.** Some code replaces child rows instead of updating them, for example value-equal collections synced with `Except`. With `MatchBy`, a removed and an added row of the same entity and match key, in the same change set, become one `Modified` change with only the differing fields. An identical replacement disappears. If the key isn't unique in the set, both rows are reported as they are.
 

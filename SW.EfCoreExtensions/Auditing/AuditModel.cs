@@ -258,6 +258,40 @@ namespace SW.EfCoreExtensions
         }
 
         /// <summary>
+        /// Something <typeparamref name="TRoot"/> holds for a while, with a history of its own elsewhere (a fee on an invoice):
+        /// in the history of <typeparamref name="TRoot"/> only when it joins or leaves, not when its own values change. More
+        /// than <paramref name="limit"/> rows in one save are written as counts (<see cref="AuditRowCounts"/>), in a field
+        /// named after the entity: <c>feeCount</c>.
+        /// </summary>
+        public AuditEntityBuilder<T> MemberOf<TRoot>(int limit = 200) where TRoot : class
+        {
+            entity.MemberOf[typeof(TRoot)] = limit;
+            return this;
+        }
+
+        /// <summary>
+        /// In the history of <typeparamref name="TRoot"/> only while the row belongs to no other root: a fee is in its order's
+        /// history, and in its customer's when it has no order. A root it is only a member of
+        /// (<see cref="MemberOf{TRoot}"/>) doesn't count.
+        /// </summary>
+        public AuditEntityBuilder<T> Otherwise<TRoot>() where TRoot : class
+        {
+            entity.Otherwise.Add(typeof(TRoot));
+            return this;
+        }
+
+        /// <summary>
+        /// Values of a record the row points at, written with it when it is added or removed: a payment line with the
+        /// payment's reference, <c>x =&gt; new { x.Payment.Reference, x.Payment.PaidOn }</c>. For a record without a history of
+        /// its own. It is only read when it is loaded, or new in the same save.
+        /// </summary>
+        public AuditEntityBuilder<T> With(Expression<Func<T, object>> values)
+        {
+            entity.With.AddRange(MemberNames.Of(values));
+            return this;
+        }
+
+        /// <summary>
         /// Values that identify whom the record belongs to, for deciding who may read its history. The names are the
         /// ones given here: <c>x =&gt; new { CompanyId = x.OwnerId }</c>. Roots only.
         /// </summary>
@@ -427,10 +461,16 @@ namespace SW.EfCoreExtensions
         public AuditRootConfiguration Root { get; set; }
         public IReadOnlyList<string> LabelProperties { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> MatchProperties { get; set; }
-        /// <summary>The roots whose history it is in; empty for all.</summary>
         /// <summary>For an owned class: its name by the navigations that lead to it.</summary>
         public Dictionary<string, string> Places { get; } = new(StringComparer.Ordinal);
+        /// <summary>The roots whose history it is in; empty for all.</summary>
         public HashSet<Type> Within { get; } = new();
+        /// <summary>The roots that only see it join and leave, with how many rows of one save are written one by one.</summary>
+        public Dictionary<Type, int> MemberOf { get; } = new();
+        /// <summary>The roots that have it only while no other root does.</summary>
+        public HashSet<Type> Otherwise { get; } = new();
+        /// <summary>Values of records it points at: a navigation and a property each.</summary>
+        public List<string> With { get; } = new();
         public HashSet<string> Ignored { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> FieldNames { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, AuditFieldRule> Rules { get; } = new(StringComparer.Ordinal);
@@ -504,6 +544,9 @@ namespace SW.EfCoreExtensions
         public AuditEntityConfiguration Configuration { get; init; }
         public IEntityType EntityType { get; init; }
         public IReadOnlyList<AuditRootPath> Paths { get; init; }
+
+        public bool IsMember(AuditRootPath path) => Configuration.MemberOf.ContainsKey(path.Root.Entity.ClrType);
+        public bool IsOtherwise(AuditRootPath path) => Configuration.Otherwise.Contains(path.Root.Entity.ClrType);
 
         /// <summary>Its audit name: the entity's, or the one given to the place that owns it.</summary>
         public string Name => name ??= Configuration.Places.GetValueOrDefault(Place(EntityType) ?? "", Configuration.Name);
@@ -591,6 +634,12 @@ namespace SW.EfCoreExtensions
 
                 void Add(IEntityType type, IReadOnlyList<AuditRootPath> paths) =>
                     byEntityType[type] = new ResolvedEntity { Configuration = entity, EntityType = type, Paths = paths };
+                if (entity.MemberOf.Keys.Concat(entity.Otherwise).FirstOrDefault(root => types.All(t => byEntityType.GetValueOrDefault(t)?.Paths.Any(p => p.Root.Entity.ClrType == root) != true)) is { } far)
+                    throw new InvalidOperationException($"No foreign key leads from {entity.ClrType.Name} to {far.Name}.");
+                foreach (var value in entity.With)
+                    if (value.Split('.') is not [var navigation, var member]
+                        || types.Any(t => t.FindNavigation(navigation) is not { IsCollection: false } to || to.TargetEntityType.FindProperty(member) == null))
+                        throw new InvalidOperationException($"{entity.ClrType.Name}.{value} is not a value of a record it points at.");
             }
         }
 

@@ -1,0 +1,222 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace SW.EfCoreExtensions.UnitTests.Auditing
+{
+    public class Client
+    {
+        public string Id { get; set; }
+    }
+
+    public class Job
+    {
+        public string Id { get; set; }
+    }
+
+    public class Bill
+    {
+        public int Id { get; set; }
+        public string Status { get; set; }
+        public List<Fee> Fees { get; set; } = new();
+        public List<Settlement> Settlements { get; set; } = new();
+    }
+
+    /// <summary>Of a job, or of the client when it has none, and on a bill for a while.</summary>
+    public class Fee
+    {
+        public int Id { get; set; }
+        public string ClientId { get; set; }
+        public string JobId { get; set; }
+        public int? BillId { get; set; }
+        public decimal Amount { get; set; }
+        public Waiver Waiver { get; set; }
+    }
+
+    public class Waiver
+    {
+        public int FeeId { get; set; }
+        public string Why { get; set; }
+    }
+
+    /// <summary>One receipt may settle several bills.</summary>
+    public class Settlement
+    {
+        public int BillId { get; set; }
+        public int ReceiptId { get; set; }
+        public Receipt Receipt { get; set; }
+        public decimal Amount { get; set; }
+    }
+
+    public class Receipt
+    {
+        public int Id { get; set; }
+        public string Reference { get; set; }
+    }
+
+    public class BillingDbContext(DbContextOptions<BillingDbContext> options) : DbContext(options)
+    {
+        public static readonly AuditModel Audit = AuditModel.Configure(a =>
+        {
+            a.Root<Client>("client");
+            a.Root<Job>("job");
+            a.Root<Bill>("bill");
+            a.Entity<Fee>("fee").MemberOf<Bill>(limit: 3).Otherwise<Client>();
+            a.Entity<Waiver>("waiver").Within<Job>().Within<Client>().Otherwise<Client>();
+            a.Entity<Settlement>("settlement").With(x => new { x.Receipt.Reference });
+        });
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Fee>(f =>
+            {
+                f.HasOne<Client>().WithMany().HasForeignKey(x => x.ClientId);
+                f.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId);
+                f.HasOne<Bill>().WithMany(b => b.Fees).HasForeignKey(x => x.BillId);
+                f.HasOne(x => x.Waiver).WithOne().HasForeignKey<Waiver>(w => w.FeeId);
+            });
+            modelBuilder.Entity<Waiver>().HasKey(w => w.FeeId);
+            modelBuilder.Entity<Settlement>(s =>
+            {
+                s.HasKey(x => new { x.BillId, x.ReceiptId });
+                s.HasOne<Bill>().WithMany(b => b.Settlements).HasForeignKey(x => x.BillId);
+                s.HasOne(x => x.Receipt).WithMany().HasForeignKey(x => x.ReceiptId);
+            });
+        }
+    }
+
+    [TestClass]
+    public class AuditMemberTests
+    {
+        SqliteConnection connection;
+
+        [TestInitialize]
+        public async Task Init()
+        {
+            connection = new SqliteConnection("DataSource=:memory:");
+            connection.Open();
+            await using var db = Db();
+            await db.Database.EnsureCreatedAsync();
+            db.AddRange(new Client { Id = "ACME" }, new Job { Id = "J1" }, new Job { Id = "J2" }, new Bill { Status = "draft" });
+            db.AddRange(new Fee { ClientId = "ACME", JobId = "J1", Amount = 10 }, new Fee { ClientId = "ACME", Amount = 5 });
+            await db.SaveChangesAsync();
+        }
+
+        [TestCleanup]
+        public void Cleanup() => connection.Dispose();
+
+        BillingDbContext Db() => new(new DbContextOptionsBuilder<BillingDbContext>().UseSqlite(connection).Options);
+
+        async Task<string[]> Edit(Func<BillingDbContext, Task> edit)
+        {
+            await using var db = Db();
+            await edit(db);
+            var capture = await db.ChangeTracker.CaptureChangeSetsAsync(BillingDbContext.Audit);
+            await db.SaveChangesAsync();
+            return capture.Complete().OrderBy(s => s.Root).ThenBy(s => s.RootId.ToString()).Select(Say).ToArray();
+        }
+
+        static string Say(AuditChangeSet set) => $"{set.Root} {set.RootId}: " + string.Join("; ", set.Changes.Select(c =>
+            $"{c.Operation} {c.Entity} {string.Join(",", c.Key.Values)} [{string.Join(", ", c.Fields.OrderBy(f => f.Key).Select(f => $"{f.Key} {f.Value.Old}>{f.Value.New}"))}]"));
+
+        static Task<Fee> OfJob(BillingDbContext db) => db.Set<Fee>().SingleAsync(f => f.JobId == "J1");
+
+        [TestMethod]
+        public async Task A_bill_sees_a_fee_join_and_leave_and_the_job_sees_which_bill_it_is_on()
+        {
+            CollectionAssert.AreEqual(new[]
+            {
+                "bill 1: Added fee 1 [amount >10.0, clientId >ACME, jobId >J1]",
+                "job J1: Modified fee 1 [billId >1]",
+            }, await Edit(async db => (await OfJob(db)).BillId = 1));
+
+            CollectionAssert.AreEqual(new[] { "job J1: Modified fee 1 [amount 10.0>12]" }, await Edit(async db => (await OfJob(db)).Amount = 12), "its price is the job's affair");
+
+            CollectionAssert.AreEqual(new[]
+            {
+                "bill 1: Removed fee 1 [amount 12.0>, clientId ACME>, jobId J1>]",
+                "job J1: Modified fee 1 [billId 1>]",
+            }, await Edit(async db => (await OfJob(db)).BillId = null));
+        }
+
+        [TestMethod]
+        public async Task A_fee_put_on_a_bill_that_is_new_in_the_same_save_names_it_by_its_real_id()
+        {
+            CollectionAssert.AreEqual(new[]
+            {
+                "bill 2: Added bill 2 [status >new]; Added fee 1 [amount >10.0, clientId >ACME, jobId >J1]",
+                "job J1: Modified fee 1 [billId >2]",
+            }, await Edit(async db => db.Add(new Bill { Status = "new", Fees = { await OfJob(db) } })));
+        }
+
+        [TestMethod]
+        public async Task More_rows_than_the_limit_are_counted_whether_the_bill_is_loaded_or_not()
+        {
+            static IEnumerable<Fee> Fees(int count) => Enumerable.Range(0, count).Select(_ => new Fee { ClientId = "ACME", JobId = "J2", BillId = 1, Amount = 1 });
+
+            var three = await Edit(db => Task.Run(() => db.AddRange(Fees(3))));
+            Assert.AreEqual(3, three[0].Split("Added fee").Length - 1, "at the limit");
+
+            var four = await Edit(db => Task.Run(() => db.AddRange(Fees(4))));
+            Assert.AreEqual("bill 1: Modified bill 1 [feeCount >AuditRowCounts { Added = 4, Modified = 0, Removed = 0 }]", four[0]);
+            Assert.AreEqual(4, four[1].Split("Added fee").Length - 1, "the job has them all");
+
+            var gone = await Edit(async db =>
+            {
+                var bill = await db.Set<Bill>().Include(b => b.Fees).SingleAsync();
+                bill.Status = "empty";
+                bill.Fees.Clear();
+            });
+            Assert.AreEqual("bill 1: Modified bill 1 [feeCount >AuditRowCounts { Added = 0, Modified = 0, Removed = 7 }, status draft>empty]", gone[0]);
+        }
+
+        [TestMethod]
+        public async Task A_fee_without_a_job_is_in_the_clients_history_until_it_gets_one()
+        {
+            static Task<Fee> Alone(BillingDbContext db) => db.Set<Fee>().Include(f => f.Waiver).SingleAsync(f => f.Id == 2);
+
+            CollectionAssert.AreEqual(new[] { "client ACME: Modified fee 2 [amount 5.0>6]" }, await Edit(async db => (await Alone(db)).Amount = 6));
+            CollectionAssert.AreEqual(new[] { "bill 1: Added fee 2 [amount >6.0, clientId >ACME]", "client ACME: Modified fee 2 [billId >1]" },
+                await Edit(async db => (await Alone(db)).BillId = 1), "being on a bill leaves it the client's");
+            CollectionAssert.AreEqual(new[] { "client ACME: Added waiver 2 [why >gift]" }, await Edit(async db => (await Alone(db)).Waiver = new Waiver { Why = "gift" }));
+
+            CollectionAssert.AreEqual(new[]
+            {
+                "client ACME: Removed fee 2 [amount 6.0>, billId 1>]",
+                "job J2: Added fee 2 [amount >6.0, billId >1, clientId >ACME]",
+            }, await Edit(async db => (await Alone(db)).JobId = "J2"));
+            CollectionAssert.AreEqual(new[] { "job J2: Modified waiver 2 [why gift>mistake]" }, await Edit(async db => (await Alone(db)).Waiver.Why = "mistake"));
+        }
+
+        [TestMethod]
+        public async Task A_row_takes_along_what_its_record_says()
+        {
+            CollectionAssert.AreEqual(new[] { "bill 1: Added settlement 1,1 [amount >3, receipt.reference >WIRE 7]" },
+                await Edit(db => Task.FromResult(db.Add(new Settlement { BillId = 1, Amount = 3, Receipt = new Receipt { Reference = "WIRE 7" } }))));
+            CollectionAssert.AreEqual(new[] { "bill 1: Removed settlement 1,1 [amount 3.0>, receipt.reference WIRE 7>]" },
+                await Edit(async db => db.Remove(await db.Set<Settlement>().Include(x => x.Receipt).SingleAsync())));
+        }
+
+        [TestMethod]
+        public async Task The_vocabulary_lists_them_and_a_wrong_declaration_is_refused()
+        {
+            await using var db = Db();
+            var lines = BillingDbContext.Audit.Describe(db.Model).Select(l => l.ToString().Replace('\t', ' ')).ToList();
+            CollectionAssert.IsSubsetOf(new[] { "bill bill feeCount counts?", "bill fee jobId string?", "bill settlement receipt.reference string?", "client fee billId integer?" }, lines);
+            Assert.IsFalse(lines.Any(l => l.StartsWith("bill waiver") || l.StartsWith("job job feeCount")), "a waiver isn't shown on a bill");
+
+            Task Capture(Action<AuditModelBuilder> more) => db.ChangeTracker.CaptureChangeSetsAsync(AuditModel.Configure(a =>
+            {
+                a.Root<Bill>("bill");
+                more(a);
+            }));
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => Capture(a => a.Entity<Fee>().MemberOf<Client>()), "the client isn't audited here");
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => Capture(a => a.Entity<Settlement>().With(x => x.Amount)));
+            await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => Capture(a => a.Entity<Fee>().With(x => new { x.Waiver.Why, x.ClientId.Length })));
+        }
+    }
+}
