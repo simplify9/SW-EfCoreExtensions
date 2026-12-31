@@ -164,6 +164,30 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         }
 
         [TestMethod]
+        public async Task Two_rows_with_the_same_match_key_saved_again_are_no_change()
+        {
+            await Edit(b => b.Agreements.Add(new Agreement { Service = "AIR", TariffId = "T2" }));
+            var sets = await Edit(b => b.Agreements = b.Agreements.Select(a => new Agreement { Service = a.Service, TariffId = a.TariffId, Discount = a.TariffId == "T2" ? 7 : a.Discount }).ToList());
+
+            CollectionAssert.AreEqual(new[] { "buyer ACME: Modified agreement AIR [discount 0>7]", "tariff T2: Modified agreement AIR [discount 0>7]" }, sets.Select(Say).ToArray());
+        }
+
+        [TestMethod]
+        public async Task One_buyer_leaving_a_tariff_and_another_joining_it_are_two_changes()
+        {
+            await using var db = Db();
+            db.Add(new Buyer { Id = "BOLT", Name = "Bolt", Form = new BuyerForm(), Agreements = { new Agreement { Service = "AIR", TariffId = "T1" } } });
+            var acme = await db.Set<Buyer>().SingleAsync();
+            acme.Agreements.Remove(acme.Agreements.Single(a => a.Service == "AIR"));
+            var capture = await db.ChangeTracker.CaptureChangeSetsAsync(OwnedListDbContext.Audit);
+            await db.SaveChangesAsync();
+
+            var tariff = Say(capture.Complete().Single(s => s.Root == "tariff"));
+            StringAssert.Contains(tariff, "Removed agreement AIR [buyerId ACME>");
+            StringAssert.Contains(tariff, "Added agreement AIR [buyerId >BOLT");
+        }
+
+        [TestMethod]
         public async Task A_list_inside_the_owners_json_is_compared_by_its_match_key_wherever_a_row_stands()
         {
             var sets = await Edit(b => b.Form.Fields = new List<FormField> { new() { Name = "volume" }, new() { Name = "weight", Required = true }, new() { Name = "ref" } });
