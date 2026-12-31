@@ -326,6 +326,17 @@ namespace SW.EfCoreExtensions
             return this;
         }
 
+        /// <summary>
+        /// What an empty <paramref name="property"/> stands for, like a draft that is empty while nothing differs from what
+        /// is published: a change from or to empty is written as one from or to that. <paramref name="value"/> reads it from
+        /// the entity, where the application puts it before saving; null when it didn't.
+        /// </summary>
+        public AuditEntityBuilder<T> WhenNone(Expression<Func<T, object>> property, Func<T, object> value)
+        {
+            entity.Rule(MemberNames.Single(property)).WhenNone = e => value((T)e);
+            return this;
+        }
+
         /// <summary>Pairs an amount with the field that holds its currency.</summary>
         public AuditEntityBuilder<T> Money(Expression<Func<T, object>> amount, Expression<Func<T, object>> currency) =>
             Money(MemberNames.Single(amount), MemberNames.Single(currency));
@@ -458,6 +469,7 @@ namespace SW.EfCoreExtensions
         public bool Summary { get; set; }
         public int? Depth { get; set; }
         public AuditRowsRule Rows { get; set; }
+        public Func<object, object> WhenNone { get; set; }
         public string CurrencyPath { get; set; }
         public string Reference { get; set; }
         public string Kind { get; set; }
