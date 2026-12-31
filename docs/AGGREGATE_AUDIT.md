@@ -102,7 +102,7 @@ Each `AuditChange` has `Entity`, `Key`, `Label`, `Operation` (`Added`, `Modified
 - **Added:** every audited field that isn't null.
 - **Removed:** every old value that wasn't null. A soft-deleted child lists them too; a soft-deleted root, which can still be opened, lists what changed with it.
 - **Dictionaries** (a `jsonb` `Dictionary<string, string>`, for instance) are diffed per key: `notes.gift: no → yes`.
-- **Scalar arrays and lists** are written whole, old and new.
+- **Scalar arrays and lists** are written whole, old and new. No list and an empty one are the same: neither an addition nor a change.
 - **Never fields:** primary keys; the foreign key that leads to the root (the change set already says where the row belongs); shadow foreign keys; discriminators; store-generated concurrency tokens such as `xmin`; the root's version.
 
 ### Lists of objects in one column

@@ -258,6 +258,22 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         }
 
         [TestMethod]
+        public async Task An_empty_list_is_no_list()
+        {
+            var context = await Seeded();
+            var parcel = await context.Set<Parcel>().Include(p => p.Items).SingleAsync(p => p.Id == 20);
+            var added = new ParcelItem { Id = 31, ParcelId = 20, Sku = "B", Quantity = 1, Serials = Array.Empty<string>() };
+            context.Add(added);
+            Assert.IsFalse((await Capture(context)).Single().Changes.Single().Fields.ContainsKey("serials"));
+
+            await context.SaveChangesAsync();
+            added.Serials = null;
+            Assert.AreEqual(0, (await Capture(context)).Count);
+            parcel.Items.Single(i => i.Id == 30).Serials = Array.Empty<string>();
+            Assert.AreEqual(0, ((string[])(await Capture(context)).Single().Changes.Single().Fields["serials"].New).Length, "but emptying one is a change");
+        }
+
+        [TestMethod]
         public async Task A_row_moved_to_another_root_leaves_one_and_joins_the_other()
         {
             var context = await Seeded();
