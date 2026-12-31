@@ -463,9 +463,12 @@ namespace SW.EfCoreExtensions
             };
 
             var raw = new RawChange(entity, entry, operation, model.Configuration);
+            // A row nobody sees any more says what it was, as one that is really deleted does. A root's page can still be opened.
+            var gone = operation == AuditOperation.Removed && entity.Configuration.Root == null;
             foreach (var property in entry.Metadata.GetProperties())
             {
                 if (!entity.IsAudited(property, model.Configuration)) continue;
+                if (property == flag && operation != AuditOperation.Modified) continue; // "added" and "removed" say it
                 var value = entry.Property(property.Name);
                 var name = entity.Configuration.FieldName(property.Name);
 
@@ -476,11 +479,11 @@ namespace SW.EfCoreExtensions
                         if (value.IsTemporary) raw.TemporaryFields.Add((name, property.Name));
                         break;
                     case EntityState.Deleted:
+                    case var _ when gone:
                         raw.Write(property.Name, name, value.OriginalValue, null);
                         break;
                     default:
                         raw.Snapshot[name] = (property.Name, value.CurrentValue);
-                        if (property == flag && operation == AuditOperation.Removed) break;
                         if (!property.GetValueComparer().Equals(value.OriginalValue, value.CurrentValue))
                         {
                             var none = entity.Configuration.Rules.GetValueOrDefault(property.Name)?.WhenNone;
@@ -492,9 +495,9 @@ namespace SW.EfCoreExtensions
                 }
             }
 
-            if (entry.State is EntityState.Added or EntityState.Deleted)
+            if (entry.State is EntityState.Added or EntityState.Deleted || gone)
                 foreach (var (path, name, value) in WithOf(entity, entry))
-                    raw.Write(path, name, entry.State == EntityState.Deleted ? value : null, entry.State == EntityState.Deleted ? null : value);
+                    raw.Write(path, name, operation == AuditOperation.Removed ? value : null, operation == AuditOperation.Removed ? null : value);
 
             raw.Label = Join(entity.Configuration.LabelProperties, entry, operation == AuditOperation.Removed);
             if (entity.Configuration.MatchProperties != null)
@@ -1112,7 +1115,7 @@ namespace SW.EfCoreExtensions
                 var temporary = new List<(string Field, string Property)>();
                 foreach (var property in Entry.Metadata.GetProperties())
                 {
-                    if (!Entity.IsAudited(property, capture.model.Configuration)) continue;
+                    if (!Entity.IsAudited(property, capture.model.Configuration) || property.Name == capture.model.Configuration.SoftDeleteProperty) continue;
                     var value = Entry.Property(property.Name);
                     var name = Entity.Configuration.FieldName(property.Name);
                     if (operation == AuditOperation.Removed) writer.Write(property.Name, name, value.OriginalValue, null);

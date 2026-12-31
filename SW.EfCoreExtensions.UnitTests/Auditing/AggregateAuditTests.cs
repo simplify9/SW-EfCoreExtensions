@@ -229,6 +229,17 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             Assert.AreEqual(AuditOperation.Removed, change.Operation);
             Assert.AreEqual("P1", change.Label);
             Assert.IsFalse(change.Fields.ContainsKey("deleted"));
+            Assert.AreEqual(new AuditFieldChange("P1", null), change.Fields["number"], "what it was, as when the row itself goes");
+        }
+
+        [TestMethod]
+        public async Task A_soft_deleted_root_says_only_that()
+        {
+            var context = await Seeded();
+            (await context.Set<Order>().SingleAsync(o => o.Id == 1)).Deleted = true;
+            var change = (await Capture(context)).Single().Changes.Single();
+            Assert.AreEqual(AuditOperation.Removed, change.Operation);
+            Assert.AreEqual(0, change.Fields.Count);
         }
 
         [TestMethod]
