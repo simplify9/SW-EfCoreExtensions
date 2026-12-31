@@ -89,7 +89,7 @@ namespace SW.EfCoreExtensions
                 {
                     var row = Rows[rows.Name] = new Listing(entity, model);
                     foreach (var member in AuditFieldWriter.Properties(rows.RowType))
-                        row.Member(clrPath + "[]." + member.Name, Naming.Camel(member.Name), member.Name, member.PropertyType, 2);
+                        row.Member(clrPath + "[]." + member.Name, entity.RowFieldName(clrPath + "[]." + member.Name, member.Name), member.Name, member.PropertyType, 2);
                     return;
                 }
 

@@ -206,7 +206,8 @@ namespace SW.EfCoreExtensions
 
         /// <summary>
         /// Pins a property's (or owned navigation's) audit name, so a C# rename doesn't change what
-        /// history says. Owned members by dotted CLR path: <c>"Consignee.City"</c>.
+        /// history says. Owned members by dotted CLR path: <c>"Consignee.City"</c>. Fields of a JSON list's rows:
+        /// <c>"Prices[].ZIP"</c>.
         /// </summary>
         public AuditEntityBuilder<T> FieldName(string property, string auditName)
         {
@@ -344,9 +345,13 @@ namespace SW.EfCoreExtensions
         /// Says what a value is where its type doesn't: <c>"date"</c> for a day kept in a <see cref="DateTime"/>,
         /// <c>"localdatetime"</c> for a time as somebody's clock showed it, which must not be converted.
         /// </summary>
-        public AuditEntityBuilder<T> Kind(string kind, Expression<Func<T, object>> properties)
+        public AuditEntityBuilder<T> Kind(string kind, Expression<Func<T, object>> properties) =>
+            Kind(kind, MemberNames.Of(properties).ToArray());
+
+        /// <summary>For values inside others, by their paths: <c>"Options.ValidFrom"</c>, <c>"Prices[].ValidFrom"</c>.</summary>
+        public AuditEntityBuilder<T> Kind(string kind, params string[] paths)
         {
-            foreach (var property in MemberNames.Of(properties)) entity.Rule(property).Kind = kind;
+            foreach (var path in paths) entity.Rule(path).Kind = kind;
             return this;
         }
 
@@ -382,6 +387,10 @@ namespace SW.EfCoreExtensions
             Rules.TryGetValue(clrPath, out var rule) && rule.Depth is { } depth ? depth
             : Rules.Keys.Any(p => p.StartsWith(clrPath + ".", StringComparison.Ordinal)) ? 6
             : 0;
+
+        /// <summary>A field of a JSON list's row, which is an entity of its own: the member alone, without the list's name.</summary>
+        public string RowFieldName(string clrPath, string member) =>
+            FieldNames.TryGetValue(clrPath, out var pinned) ? pinned : Naming.Camel(member);
 
         public string FieldName(string clrPath)
         {

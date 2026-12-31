@@ -41,7 +41,7 @@ public class ShopContext : DbContext
 | `.Label(x => ...)` | Properties that name a row on screen, joined by ` / `. |
 | `.MatchBy(x => ...)` | Folds a removed and an added row with the same values into one modification (below). |
 | `.Ignore(...)`, `IgnoreProperties(...)` | Leaves properties out of one entity, or of all. Owned members by dotted CLR path: `"ShipTo.Notes"`. Applies to adds as well, so a secret is never written. |
-| `.FieldName(x => x.Prop, "name")` | Pins a field's name, so renaming the C# property doesn't change what history says. |
+| `.FieldName(x => x.Prop, "name")` | Pins a field's name, so renaming the C# property doesn't change what history says. By path for a value inside another: `"Prices[].ZIP"`. |
 | `SoftDelete("Deleted")` | A `false → true` change of that flag reads as `Removed`. |
 | `Root<T>(…, title: x => x.Name)` | What people call the record, reported as `RootTitle`. |
 | `.Scope(x => new { x.CompanyId })` | Whom the record belongs to, reported as `Scope` under the names given here. Roots only. |
@@ -53,7 +53,7 @@ public class ShopContext : DbContext
 | `.Json(x => x.Options)` | An object kept in one column (JSON through a converter, or JSON text) is written member by member: `options.footer.text`. |
 | `.Json(x => x.Prices, "price", p => new { p.Zone, p.Weight })` | A list of objects in one column is compared row by row (below). |
 | `.Money(x => x.Fee, x => x.FeeCurrency)`, `.Reference(x => x.AgentId, "agent")`, `.StaffOnly(…)`, `.Derived(…)` | Say something about a field to whoever displays it. They change the vocabulary, not what is captured. |
-| `.Kind("date", x => x.InvoiceDate)` | Says what a value is where its type doesn't: a day kept in a `DateTime` (`date`), a time as somebody's clock showed it (`localdatetime`). A screen must convert neither to the reader's time zone. |
+| `.Kind("date", x => x.InvoiceDate)` | Says what a value is where its type doesn't: a day kept in a `DateTime` (`date`), a time as somebody's clock showed it (`localdatetime`). A screen must convert neither to the reader's time zone. By path for a value inside another: `.Kind("date", "Prices[].ValidFrom")`. |
 
 ## Capture
 

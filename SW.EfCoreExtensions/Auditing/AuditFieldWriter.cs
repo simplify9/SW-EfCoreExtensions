@@ -196,13 +196,16 @@ namespace SW.EfCoreExtensions
                 after.TryGetValue(member, out var b);
                 var path = clrPath + "[]." + member;
                 if (entity.Ignored.Contains(path)) continue;
+                // A form sends an empty text where the stored row has none: nothing changed.
+                if (a is null or "" && b is null or "") continue;
+                var name = entity.RowFieldName(path, member);
                 if (model.SecretKey?.Invoke(member) == true)
                 {
-                    if (!Same(a, b)) writer.Masked.Add(Naming.Camel(member));
+                    if (!Same(a, b)) writer.Masked.Add(name);
                     continue;
                 }
                 // Two levels cover a row's own small objects; deeper values are written whole.
-                writer.Write(path, Naming.Camel(member), a, b, 2, null);
+                writer.Write(path, name, a, b, 2, null);
             }
             return new AuditChange
             {
