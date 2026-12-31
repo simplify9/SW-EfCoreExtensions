@@ -58,6 +58,7 @@ namespace SW.EfCoreExtensions
         readonly List<AuditChangeSet> changeSets = new();
         readonly List<(AuditChange Change, string Field, EntityEntry Entry, string Property)> temporaryFields = new();
         readonly List<AuditChangeSet> describedByTemporary = new();
+        readonly List<(AuditChangeSet Set, string Type, RootTarget To)> linked = new();
         TrackedIndex index;
 
         AuditCapture(DbContext context, ResolvedAuditModel model)
@@ -74,7 +75,8 @@ namespace SW.EfCoreExtensions
             changeSets.All(s => s.RootEntry == null || !HasTemporaryKey(s.RootEntry))
             && changeSets.SelectMany(s => s.Changes).All(c => !HasTemporaryKey(c.Entry) && !(c.LabelIsTemporary && LabelIsTemporary(c.Entry)))
             && temporaryFields.All(t => !t.Entry.Property(t.Property).IsTemporary)
-            && !changeSets.Any(IsDescribedByTemporary);
+            && !changeSets.Any(IsDescribedByTemporary)
+            && !linked.Any(l => HasTemporaryKey(l.To.Entry));
 
         internal static async Task<AuditCapture> CaptureAsync(ChangeTracker tracker, AuditModel configuration, CancellationToken ct)
         {
@@ -231,6 +233,10 @@ namespace SW.EfCoreExtensions
             temporaryFields.Clear();
             foreach (var set in describedByTemporary) Describe(set, p => set.RootEntry.Property(p).CurrentValue, _ => null);
             describedByTemporary.Clear();
+            foreach (var group in linked.GroupBy(l => l.Set))
+                group.Key.Links = group.Key.Links.Concat(group.Select(l => new AuditLink(l.Type, IdOf(l.To))))
+                    .DistinctBy(l => (l.Type, KeyString(l.Key))).ToList();
+            linked.Clear();
             return changeSets;
         }
 
@@ -259,11 +265,12 @@ namespace SW.EfCoreExtensions
 
             // Owned changes belong to their owner, which may itself be unchanged (a changed address
             // leaves the owning row untouched in the change tracker).
+            var byEntry = raws.ToDictionary(r => r.Entry.Entity, ReferenceEqualityComparer.Instance);
             foreach (var (owner, owned) in ownedFields)
             {
                 var entity = model.Find(owner.Metadata);
                 if (entity == null) continue;
-                var raw = raws.FirstOrDefault(r => r.Entry == owner);
+                var raw = byEntry.GetValueOrDefault(owner.Entity);
                 if (raw == null)
                 {
                     raw = Diff(entity, owner); // an unchanged owner: no fields of its own, but a label
@@ -496,7 +503,7 @@ namespace SW.EfCoreExtensions
             }
 
             if (entry.State is EntityState.Added or EntityState.Deleted || gone)
-                foreach (var (path, name, value) in WithOf(entity, entry))
+                foreach (var (path, name, value) in WithOf(entity, entry, index))
                     raw.Write(path, name, operation == AuditOperation.Removed ? value : null, operation == AuditOperation.Removed ? null : value);
 
             raw.Label = Join(entity.Configuration.LabelProperties, entry, operation == AuditOperation.Removed);
@@ -505,13 +512,20 @@ namespace SW.EfCoreExtensions
             return raw;
         }
 
+        /// <summary>What a row points at or owns, when it is loaded: also a parent that is removed with it.</summary>
+        static EntityEntry Target(EntityEntry entry, string navigation, TrackedIndex index, bool original) =>
+            entry.Reference(navigation).TargetEntry
+            ?? (entry.Metadata.FindNavigation(navigation) is { IsOnDependent: true } to
+                ? index.Find(to.ForeignKey.PrincipalKey, ForeignKeyValues(entry, to.ForeignKey, original))
+                : null);
+
         /// <summary>The declared values of the records a row points at, those that are loaded.</summary>
-        static IEnumerable<(string Path, string Name, object Value)> WithOf(ResolvedEntity entity, EntityEntry entry)
+        static IEnumerable<(string Path, string Name, object Value)> WithOf(ResolvedEntity entity, EntityEntry entry, TrackedIndex index)
         {
             foreach (var path in entity.Configuration.With)
             {
                 var dot = path.IndexOf('.');
-                if (entry.Reference(path[..dot]).TargetEntry is not { } target) continue;
+                if (Target(entry, path[..dot], index, original: false) is not { } target) continue;
                 yield return (path, entity.Configuration.FieldName(path), target.Property(path[(dot + 1)..]).CurrentValue);
             }
         }
@@ -657,15 +671,22 @@ namespace SW.EfCoreExtensions
             value == null ? null : property.GetValueComparer().Snapshot(value);
 
         bool LabelIsTemporary(EntityEntry entry) =>
-            model.Find(entry.Metadata).Configuration.LabelProperties.Any(p => entry.Metadata.FindProperty(p) != null && entry.Property(p).IsTemporary);
+            model.Find(entry.Metadata).Configuration.LabelProperties.Any(p => ValueAt(entry, p, original: false)?.IsTemporary == true);
 
-        static string Join(IReadOnlyList<string> properties, EntityEntry entry, bool original)
+        /// <summary>A property of a row, or of what it owns or points at: <c>"Lot.ProductId"</c>. Null when that isn't loaded.</summary>
+        PropertyEntry ValueAt(EntityEntry entry, string path, bool original)
+        {
+            var dot = path.IndexOf('.');
+            if (dot >= 0) entry = Target(entry, path[..dot], index, original);
+            var name = path[(dot + 1)..];
+            return entry?.Metadata.FindProperty(name) == null ? null : entry.Property(name);
+        }
+
+        string Join(IReadOnlyList<string> properties, EntityEntry entry, bool original)
         {
             if (properties == null || properties.Count == 0) return null;
             var parts = properties
-                .Select(p => entry.Metadata.FindProperty(p) == null
-                    ? null
-                    : original ? entry.Property(p).OriginalValue : entry.Property(p).CurrentValue)
+                .Select(p => ValueAt(entry, p, original) is not { } value ? null : original ? value.OriginalValue : value.CurrentValue)
                 .Where(v => v != null)
                 .Select(v => Convert.ToString(v, CultureInfo.InvariantCulture))
                 .ToList();
@@ -695,7 +716,7 @@ namespace SW.EfCoreExtensions
                     var key = group.Key;
                     if (key.Properties.Count != 1)
                         throw new NotSupportedException(
-                            $"Finding the audit root of {group.First().Raw.Entry.Metadata.ShortName()} needs a lookup by " +
+                            $"Finding the audit root of {group.First().Path.ForeignKeys[0].DeclaringEntityType.ShortName()} needs a lookup by " +
                             $"{key.DeclaringEntityType.ShortName()}'s composite key, which isn't supported. Load the parent first.");
 
                     var principal = group.First().Path.ForeignKeys[group.First().Hop].PrincipalEntityType;
@@ -765,6 +786,7 @@ namespace SW.EfCoreExtensions
         /// <summary>The business key, title, scope and links of every changed root, read once per type when it isn't tracked.</summary>
         async Task DescribeRootsAsync(CancellationToken ct)
         {
+            var described = new Dictionary<AuditChangeSet, Dictionary<IProperty, object>>();
             foreach (var set in changeSets.Where(s => s.RootEntry != null))
             {
                 if (IsDescribedByTemporary(set)) describedByTemporary.Add(set); // a new record that names another new one
@@ -773,18 +795,53 @@ namespace SW.EfCoreExtensions
                     p => set.RootEntry.State == EntityState.Modified ? set.RootEntry.Property(p).OriginalValue : null);
             }
 
-            var missing = changeSets.Where(s => s.RootEntry == null && s.RootId != null && s.RootConfiguration.DescribingProperties.Any());
+            var missing = changeSets.Where(s => s.RootEntry == null && s.RootId != null
+                && (s.RootConfiguration.DescribingProperties.Any() || s.RootConfiguration.LinkedRoots.Count > 0));
             foreach (var group in missing.GroupBy(s => s.RootConfiguration))
             {
                 var type = model.Model.FindEntityType(group.Key.Entity.ClrType);
                 var pk = type.FindPrimaryKey().Properties;
                 if (pk.Count != 1) continue;
-                var columns = group.Key.DescribingProperties.Select(type.FindProperty).Prepend(pk[0]).Distinct().ToList();
+                var columns = group.Key.DescribingProperties.Select(type.FindProperty)
+                    .Concat(model.Find(type).LinkPaths.SelectMany(l => l.Path.ForeignKeys[0].Properties)).Prepend(pk[0]).Distinct().ToList();
                 var rows = await LookupAsync(type, pk[0], group.Select(s => s.RootId).Distinct().ToList(), columns, ct);
                 foreach (var set in group)
                     if (rows.TryGetValue(KeyString(set.RootId), out var row))
+                    {
                         Describe(set, p => row[type.FindProperty(p)], _ => null);
+                        described[set] = row;
+                    }
             }
+            await LinkRootsAsync(described, ct);
+        }
+
+        /// <summary>The roots that each changed root belongs to, by its foreign keys; the old one as well when it moved.</summary>
+        async Task LinkRootsAsync(Dictionary<AuditChangeSet, Dictionary<IProperty, object>> rows, CancellationToken ct)
+        {
+            var walks = new List<(AuditChangeSet Set, string Type, Walk Walk)>();
+            foreach (var set in changeSets)
+                foreach (var (type, path) in model.Find(model.Model.FindEntityType(set.RootConfiguration.Entity.ClrType)).LinkPaths)
+                {
+                    var first = path.ForeignKeys[0];
+                    void To(object[] values) => walks.Add((set, type, Walk.Start(null, path, false, values)));
+                    if (set.RootEntry is { } entry)
+                    {
+                        To(ForeignKeyValues(entry, first, original: entry.State == EntityState.Deleted));
+                        if (entry.State == EntityState.Modified && ForeignKeyChanged(entry, first)) To(ForeignKeyValues(entry, first, original: true));
+                    }
+                    else if (rows.TryGetValue(set, out var row)) To(first.Properties.Select(p => row[p]).ToArray());
+                }
+            if (walks.Count == 0) return;
+            index ??= new TrackedIndex(new List<EntityEntry>()); // recorded by hand: nothing was tracked
+            await ResolveAsync(walks.Select(w => w.Walk).ToList(), ct);
+            linked.AddRange(walks.Where(w => w.Walk.Target != null).Select(w => (w.Set, w.Type, w.Walk.Target)));
+        }
+
+        static object IdOf(RootTarget root)
+        {
+            if (root.Entry == null) return root.Id;
+            var key = KeyOf(root.Entry, original: root.Entry.State == EntityState.Deleted);
+            return key.Count == 1 ? key.Values.First() : key.Values.ToArray();
         }
 
         static bool IsDescribedByTemporary(AuditChangeSet set) =>
@@ -1122,7 +1179,7 @@ namespace SW.EfCoreExtensions
                     else writer.Write(property.Name, name, null, Snapshot(property, value.CurrentValue));
                     if (operation == AuditOperation.Added && value.IsTemporary) temporary.Add((name, property.Name));
                 }
-                foreach (var (from, name, value) in WithOf(Entity, Entry))
+                foreach (var (from, name, value) in WithOf(Entity, Entry, capture.index))
                     writer.Write(from, name, operation == AuditOperation.Removed ? value : null, operation == AuditOperation.Removed ? null : value);
                 var change = New(operation, path, writer, capture);
                 foreach (var (field, property) in temporary) capture.temporaryFields.Add((change, field, Entry, property));

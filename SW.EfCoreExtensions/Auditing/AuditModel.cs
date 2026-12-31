@@ -210,7 +210,10 @@ namespace SW.EfCoreExtensions
             return this;
         }
 
-        /// <summary>The properties whose values name a row on screen, joined by " / ".</summary>
+        /// <summary>
+        /// The properties whose values name a row on screen, joined by " / ". Also one of what the row owns or, when it is
+        /// loaded, points at: <c>x => x.Lot.ProductId</c>.
+        /// </summary>
         public AuditEntityBuilder<T> Label(Expression<Func<T, object>> properties)
         {
             entity.LabelProperties = MemberNames.Of(properties);
@@ -221,7 +224,7 @@ namespace SW.EfCoreExtensions
         /// The properties that identify a row when the application replaces rows instead of updating
         /// them. In one change set, a removed and an added row with the same values here are folded
         /// into one modification listing only the fields that differ. Use <c>x =&gt; new { x.A, x.B }</c>
-        /// for several.
+        /// for several, and values of what the row owns or points at like in <see cref="Label"/>.
         /// </summary>
         public AuditEntityBuilder<T> MatchBy(Expression<Func<T, object>> properties)
         {
@@ -319,6 +322,16 @@ namespace SW.EfCoreExtensions
         public AuditEntityBuilder<T> Link(string type, Expression<Func<T, object>> key)
         {
             OnRoot(nameof(Link)).Links.Add((type, MemberNames.Single(key)));
+            return this;
+        }
+
+        /// <summary>
+        /// The changes of this root should also be found from the <typeparamref name="TRoot"/> it belongs to, however many
+        /// foreign keys away (a shelf from its warehouse): a link with that root's name and primary key. Roots only.
+        /// </summary>
+        public AuditEntityBuilder<T> Link<TRoot>() where TRoot : class
+        {
+            OnRoot(nameof(Link)).LinkedRoots.Add(typeof(TRoot));
             return this;
         }
 
@@ -550,6 +563,8 @@ namespace SW.EfCoreExtensions
         public string TitleProperty { get; init; }
         public IReadOnlyList<(string Name, string Property)> Scope { get; set; } = Array.Empty<(string, string)>();
         public List<(string Type, string Property)> Links { get; } = new();
+        /// <summary>The roots it belongs to by foreign keys.</summary>
+        public List<Type> LinkedRoots { get; } = new();
         public bool CreatedByImport { get; set; }
         public Func<object, bool> Unrecorded { get; set; }
 
@@ -587,6 +602,8 @@ namespace SW.EfCoreExtensions
         public AuditEntityConfiguration Configuration { get; init; }
         public IEntityType EntityType { get; init; }
         public IReadOnlyList<AuditRootPath> Paths { get; init; }
+        /// <summary>For a root: the ways to the roots it is linked to, with their names.</summary>
+        public IReadOnlyList<(string Type, AuditRootPath Path)> LinkPaths { get; init; } = Array.Empty<(string, AuditRootPath)>();
 
         public bool IsMember(AuditRootPath path) => Configuration.MemberOf.ContainsKey(path.Root.Entity.ClrType);
         public bool IsOtherwise(AuditRootPath path) => Configuration.Otherwise.Contains(path.Root.Entity.ClrType);
@@ -662,7 +679,16 @@ namespace SW.EfCoreExtensions
                 if (entity.Root != null)
                 {
                     var type = Find(entity.ClrType);
-                    Add(type, new[] { new AuditRootPath(entity.Root, type, Array.Empty<IForeignKey>()) });
+                    var links = entity.Root.LinkedRoots.Count == 0 ? null : FindPaths(type, roots);
+                    byEntityType[type] = new ResolvedEntity
+                    {
+                        Configuration = entity, EntityType = type,
+                        Paths = new[] { new AuditRootPath(entity.Root, type, Array.Empty<IForeignKey>()) },
+                        LinkPaths = entity.Root.LinkedRoots.Select(to => links.FirstOrDefault(p => p.Root.Entity.ClrType == to) is { } path
+                            ? (path.Root.Name, path)
+                            : throw new InvalidOperationException($"No foreign key leads from {entity.ClrType.Name} to {to.Name}.")).ToList(),
+                    };
+                    Values(entity.LabelProperties.Where(p => p.Contains('.')), type);
                     continue;
                 }
 
@@ -683,10 +709,15 @@ namespace SW.EfCoreExtensions
                     byEntityType[type] = new ResolvedEntity { Configuration = entity, EntityType = type, Paths = paths };
                 if (entity.MemberOf.Keys.Concat(entity.Otherwise).FirstOrDefault(root => types.All(t => byEntityType.GetValueOrDefault(t)?.Paths.Any(p => p.Root.Entity.ClrType == root) != true)) is { } far)
                     throw new InvalidOperationException($"No foreign key leads from {entity.ClrType.Name} to {far.Name}.");
-                foreach (var value in entity.With)
-                    if (value.Split('.') is not [var navigation, var member]
-                        || types.Any(t => t.FindNavigation(navigation) is not { IsCollection: false } to || to.TargetEntityType.FindProperty(member) == null))
-                        throw new InvalidOperationException($"{entity.ClrType.Name}.{value} is not a value of a record it points at.");
+                Values(entity.With.Concat(entity.LabelProperties.Concat(entity.MatchProperties ?? Array.Empty<string>()).Where(p => p.Contains('.'))), types.ToArray());
+
+                void Values(IEnumerable<string> paths, params IEntityType[] of)
+                {
+                    foreach (var value in paths)
+                        if (value.Split('.') is not [var navigation, var member]
+                            || of.Any(t => t.FindNavigation(navigation) is not { IsCollection: false } to || to.TargetEntityType.FindProperty(member) == null))
+                            throw new InvalidOperationException($"{entity.ClrType.Name}.{value} is not a value of a record it points at.");
+                }
             }
         }
 

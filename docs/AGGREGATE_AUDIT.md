@@ -44,6 +44,7 @@ public class ShopContext : DbContext
 | `Entity<T>(name)` | An audited entity. The name defaults to the camelCased type name. |
 | `.Label(x => ...)` | Properties that name a row on screen, joined by ` / `. |
 | `.MatchBy(x => ...)` | Folds a removed and an added row with the same values into one modification (below). |
+| `.Label(x => x.Lot.ProductId)`, `.MatchBy(x => new { x.Band.From, x.Order })` | Both also take a value of what the row owns or, when it is loaded, points at. |
 | `.With(x => new { x.Payment.Reference, x.Payment.PaidOn })` | Values of a record the row points at, written with it when it is added or removed (`payment.reference`), for a record without a history of its own. Only read when it is loaded or new in the same save. |
 | `.Ignore(...)`, `IgnoreProperties(...)` | Leaves properties out of one entity, or of all. Owned members by dotted CLR path: `"ShipTo.Notes"`. Applies to adds as well, so a secret is never written. |
 | `.FieldName(x => x.Prop, "name")` | Pins a field's name, so renaming the C# property doesn't change what history says. By path for a value inside another: `"Prices[].ZIP"`. |
@@ -51,6 +52,7 @@ public class ShopContext : DbContext
 | `Root<T>(…, title: x => x.Name)` | What people call the record, reported as `RootTitle`. |
 | `.Scope(x => new { x.CompanyId })` | Whom the record belongs to, reported as `Scope` under the names given here. Roots only. |
 | `.Link("warehouse", x => x.WarehouseCode)` | Another record the change should also be found from, reported in `Links`. A list gives one link per value; a changed key gives the old and the new. Roots only. |
+| `.Link<Warehouse>()` | The same for the root it belongs to, however many foreign keys away (a shelf from its warehouse): a link with that root's name and primary key. |
 | `.CreatedByImport()` | The root's creation says how many children it came with (`lineCount: 120`); children are written one by one only when they change later. Roots only. |
 | `.Secret(x => x.Password)` | Never written, old or new. The field is named in `AuditChange.Masked`. Members of owned or JSON values by dotted path: `.Secret("Options.Smtp.Password")`, `.Secret("Rows[].Token")`. |
 | `SecretKeys(key => …)` | The same for every dictionary and JSON key of the model that the predicate accepts. `.SecretKeys(x => x.Settings, key => …)` gives one dictionary a rule of its own instead: `_ => false` where the keys are codes that only look like a name. |
