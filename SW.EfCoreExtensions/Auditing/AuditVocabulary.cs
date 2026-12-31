@@ -89,7 +89,7 @@ namespace SW.EfCoreExtensions
                     return;
                 }
 
-                string kind = rule?.Secret == true ? "secret" : rule?.Summary == true ? "summary" : null;
+                string kind = rule?.Secret == true ? "secret" : rule?.Summary == true ? "summary" : rule?.Kind;
                 if (kind == null && Dictionary(type) is { } valueType)
                 {
                     name += ".*";
@@ -144,7 +144,8 @@ namespace SW.EfCoreExtensions
             if (t == typeof(byte) || t == typeof(sbyte) || t == typeof(short) || t == typeof(ushort)
                 || t == typeof(int) || t == typeof(uint) || t == typeof(long) || t == typeof(ulong)) return "integer";
             if (t == typeof(decimal) || t == typeof(double) || t == typeof(float)) return "number";
-            if (t == typeof(DateTime) || t == typeof(DateTimeOffset) || t == typeof(DateOnly)) return "datetime";
+            if (t == typeof(DateTime) || t == typeof(DateTimeOffset)) return "datetime";
+            if (t == typeof(DateOnly)) return "date";
             if (t == typeof(TimeSpan) || t == typeof(TimeOnly)) return "time";
             if (t == typeof(Guid)) return "uuid";
             if (t.IsEnum) return "enum";
