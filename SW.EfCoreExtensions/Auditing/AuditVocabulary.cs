@@ -22,27 +22,31 @@ namespace SW.EfCoreExtensions
                         if (entity.IsAudited(property, model.Configuration))
                             listing.Add(property.Name, entity.Configuration.FieldName(property.Name), property.ClrType, property.IsNullable);
                     foreach (var navigation in type.GetDeclaredNavigations().Where(n => n.ForeignKey.IsOwnership && n.TargetEntityType.IsOwned()))
-                        Owned(listing, entity, model.Configuration, navigation, navigation.Name);
+                        Owned(listing, entity, model, navigation, navigation.Name);
                 }
 
                 if (entity.Configuration.Root?.CreatedByImport == true)
                     foreach (var child in model.Entities.Where(e => e != entity && e.Paths.Any(p => p.Root == entity.Configuration.Root)))
                         listing.Fields[child.Configuration.Name + "Count"] = new AuditVocabularyEntry(null, null, null, "integer?");
 
-                foreach (var root in entity.Paths.Select(p => p.Root.Name).Distinct())
+                foreach (var path in entity.Paths)
                 {
-                    foreach (var (field, line) in listing.Fields)
+                    var root = path.Root.Name;
+                    var leading = entity.FieldsLeadingTo(path).ToList();
+                    foreach (var (field, line) in listing.Fields.Where(f => !leading.Contains(f.Key)))
                         lines.Add(line with { Root = root, Entity = entity.Configuration.Name, Field = field });
                     foreach (var (name, row) in listing.Rows)
                         foreach (var (field, line) in row.Fields)
                             lines.Add(line with { Root = root, Entity = name, Field = field });
                 }
             }
-            return lines;
+            return lines.Distinct().ToList();
         }
 
-        static void Owned(Listing listing, ResolvedEntity owner, AuditModel configuration, INavigation navigation, string clrPrefix)
+        static void Owned(Listing listing, ResolvedEntity owner, ResolvedAuditModel model, INavigation navigation, string clrPrefix)
         {
+            if (model.Find(navigation.TargetEntityType) != null) return; // listed as an entity of its own
+            var configuration = model.Configuration;
             if (owner.Configuration.Ignored.Contains(clrPrefix)) return;
             var target = navigation.TargetEntityType;
             var path = navigation.IsCollection ? clrPrefix + "[]" : clrPrefix;
@@ -57,7 +61,7 @@ namespace SW.EfCoreExtensions
                 listing.Add(clrPath, name, property.ClrType, property.IsNullable);
             }
             foreach (var nested in target.GetNavigations().Where(n => n.ForeignKey.IsOwnership && n.TargetEntityType.IsOwned()))
-                Owned(listing, owner, configuration, nested, path + "." + nested.Name);
+                Owned(listing, owner, model, nested, path + "." + nested.Name);
         }
 
         /// <summary>One entity's fields, following the same rules <see cref="AuditFieldWriter"/> writes by.</summary>

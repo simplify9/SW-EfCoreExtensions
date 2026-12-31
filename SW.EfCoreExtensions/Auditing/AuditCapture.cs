@@ -239,15 +239,11 @@ namespace SW.EfCoreExtensions
                 if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted))
                     continue;
 
-                if (entry.Metadata.IsOwned())
-                {
-                    CollectOwned(entry, ownedFields);
-                    continue;
-                }
-
                 var entity = model.Find(entry.Metadata);
                 if (entity != null)
                     raws.Add(Diff(entity, entry));
+                else if (entry.Metadata.IsOwned())
+                    CollectOwned(entry, ownedFields);
             }
 
             // Owned changes belong to their owner, which may itself be unchanged (a changed address
@@ -327,15 +323,15 @@ namespace SW.EfCoreExtensions
                     if (before == null || SameRoot(before, current))
                     {
                         if (current != null)
-                            Changes(SetFor(current)).Add(raw.ToChange(raw.Operation, temporaryFields, this));
+                            Changes(SetFor(current)).Add(raw.ToChange(raw.Operation, byPath.Key, temporaryFields, this));
                         continue;
                     }
 
                     // Moved between roots, or detached from one (a nulled foreign key): it left the
                     // old root and joined the new one.
-                    Changes(SetFor(before)).Add(raw.Detached(AuditOperation.Removed, this));
+                    Changes(SetFor(before)).Add(raw.Detached(AuditOperation.Removed, byPath.Key, this));
                     if (current != null)
-                        Changes(SetFor(current)).Add(raw.Detached(AuditOperation.Added, this));
+                        Changes(SetFor(current)).Add(raw.Detached(AuditOperation.Added, byPath.Key, this));
                 }
             }
 
@@ -513,7 +509,7 @@ namespace SW.EfCoreExtensions
                 navigation += "[" + KeyString(own.ToArray()) + "]";
             }
 
-            if (!owner.Metadata.IsOwned()) return (owner, navigation);
+            if (!owner.Metadata.IsOwned() || model.Find(owner.Metadata) != null) return (owner, navigation);
             var (top, prefix) = OwnerOf(owner);
             return (top, prefix == null ? null : prefix + "." + navigation);
         }
@@ -824,12 +820,24 @@ namespace SW.EfCoreExtensions
         // ---------------------------------------------------------------- keys
 
         static bool HasTemporaryKey(EntityEntry entry) =>
-            entry != null && entry.Metadata.FindPrimaryKey().Properties.Any(p => entry.Property(p.Name).IsTemporary);
+            entry != null && KeyProperties(entry.Metadata).Any(p => entry.Property(p.Name).IsTemporary);
+
+        /// <summary>
+        /// What tells a row apart. For an owned one: without its owner's key, and nothing at all when it is kept inside
+        /// its owner's JSON, where only its position would.
+        /// </summary>
+        static IEnumerable<IProperty> KeyProperties(IEntityType type)
+        {
+            if (type.IsMappedToJson()) return Array.Empty<IProperty>();
+            var properties = type.FindPrimaryKey().Properties;
+            var ownership = type.FindOwnership();
+            return ownership == null || ownership.IsUnique ? properties : properties.Except(ownership.Properties);
+        }
 
         static IReadOnlyDictionary<string, object> KeyOf(EntityEntry entry, bool original)
         {
             var key = new Dictionary<string, object>(StringComparer.Ordinal);
-            foreach (var property in entry.Metadata.FindPrimaryKey().Properties)
+            foreach (var property in KeyProperties(entry.Metadata))
             {
                 var value = entry.Property(property.Name);
                 if (!original && value.IsTemporary)
@@ -982,16 +990,16 @@ namespace SW.EfCoreExtensions
                 Writer.Write(path, name, old, @new);
             }
 
-            public AuditChange ToChange(AuditOperation operation, List<(AuditChange, string, EntityEntry, string)> temporary, AuditCapture capture)
+            public AuditChange ToChange(AuditOperation operation, AuditRootPath path, List<(AuditChange, string, EntityEntry, string)> temporary, AuditCapture capture)
             {
-                var change = New(operation, Writer, capture);
+                var change = New(operation, path, Writer, capture);
                 foreach (var (field, property) in TemporaryFields)
                     temporary.Add((change, field, Entry, property));
                 return change;
             }
 
             /// <summary>The whole row, as it left one root (its original values) or joined another (its current ones).</summary>
-            public AuditChange Detached(AuditOperation operation, AuditCapture capture)
+            public AuditChange Detached(AuditOperation operation, AuditRootPath path, AuditCapture capture)
             {
                 var writer = new AuditFieldWriter(Entity.Configuration, capture.model.Configuration);
                 foreach (var property in Entry.Metadata.GetProperties())
@@ -1002,13 +1010,13 @@ namespace SW.EfCoreExtensions
                     if (operation == AuditOperation.Removed) writer.Write(property.Name, name, value.OriginalValue, null);
                     else writer.Write(property.Name, name, null, Snapshot(property, value.CurrentValue));
                 }
-                var change = New(operation, writer, capture);
+                var change = New(operation, path, writer, capture);
                 if (operation == AuditOperation.Removed)
                     change.Key = KeyOf(Entry, original: true);
                 return change;
             }
 
-            AuditChange New(AuditOperation operation, AuditFieldWriter writer, AuditCapture capture)
+            AuditChange New(AuditOperation operation, AuditRootPath path, AuditFieldWriter writer, AuditCapture capture)
             {
                 var change = new AuditChange
                 {
@@ -1020,6 +1028,7 @@ namespace SW.EfCoreExtensions
                     Match = MatchKey == null ? null : new MatchInfo(MatchKey, Snapshot, Entity.Configuration, capture.model.Configuration),
                 };
                 change.Take(writer);
+                foreach (var field in Entity.FieldsLeadingTo(path)) ((Dictionary<string, AuditFieldChange>)change.Fields).Remove(field);
                 if (!HasTemporaryKey(Entry) || operation == AuditOperation.Removed)
                     change.Key = KeyOf(Entry, operation == AuditOperation.Removed || Entry.State == EntityState.Deleted);
                 return change;
