@@ -22,6 +22,8 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
     {
         public int Id { get; set; }
         public string Status { get; set; }
+        /// <summary>By a foreign key with no property of its own.</summary>
+        public Bill Replaces { get; set; }
         /// <summary>JSON text of <see cref="BillTerms"/>.</summary>
         public string Terms { get; set; }
         /// <summary>JSON text of a list of <see cref="BillStep"/>.</summary>
@@ -82,7 +84,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             a.Root<Client>("client");
             a.Root<Job>("job");
             a.Root<Bill>("bill").UnrecordedWhile(b => b.Status == "Unconfirmed").Json<BillTerms>(b => b.Terms).Json<BillStep>(b => b.Steps, "step", s => s.Code, s => s.Code)
-                .Reference("Terms.PolicyId", "policy").Kind("date", "Terms.From");
+                .Reference("Terms.PolicyId", "policy").Reference("ReplacesId", "bill").Kind("date", "Terms.From");
             a.Entity<Fee>("fee").Label(f => f.ClientId).MemberOf<Bill>(limit: 3).Otherwise<Client>().NamedWhen(f => f.Amount < 0, "refund");
             a.Entity<Waiver>("waiver").Within<Job>().Within<Client>().Otherwise<Client>();
             a.Entity<Settlement>("settlement").With(x => new { x.Receipt.Reference });
@@ -211,6 +213,11 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         }
 
         [TestMethod]
+        public async Task A_foreign_key_without_a_property_is_written_when_it_is_declared() =>
+            Assert.AreEqual("bill 2: Added bill 2 [replacesId >1, status >Open]", (await Edit(async db =>
+                db.Add(new Bill { Id = 2, Status = "Open", Replaces = await db.Set<Bill>().SingleAsync() }))).Single());
+
+        [TestMethod]
         public async Task A_row_is_called_by_what_it_is()
         {
             var sets = await Edit(async db =>
@@ -273,7 +280,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             await using var db = Db();
             var lines = BillingDbContext.Audit.Describe(db.Model).Select(l => l.ToString().Replace('\t', ' ')).ToList();
             CollectionAssert.IsSubsetOf(new[] { "bill bill feeCount counts?", "bill fee jobId string?", "bill settlement receipt.reference string?", "client fee billId integer?",
-                "bill bill terms.policyId integer? reference=policy", "bill bill terms.from date?", "bill step days integer?" }, lines);
+                "bill bill terms.policyId integer? reference=policy", "bill bill terms.from date?", "bill step days integer?", "bill bill replacesId integer? reference=bill" }, lines);
             Assert.IsFalse(lines.Any(l => l.StartsWith("bill waiver") || l.StartsWith("job job feeCount")), "a waiver isn't shown on a bill");
 
             Task Capture(Action<AuditModelBuilder> more) => db.ChangeTracker.CaptureChangeSetsAsync(AuditModel.Configure(a =>

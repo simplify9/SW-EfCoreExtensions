@@ -610,12 +610,12 @@ namespace SW.EfCoreExtensions
 
         /// <summary>
         /// Whether a property is written as a field. Never: keys, the foreign key that leads to the only root
-        /// (it says where the row belongs, which the change set already says), shadow foreign keys,
+        /// (it says where the row belongs, which the change set already says), shadow foreign keys nothing is declared about,
         /// discriminators, store-generated concurrency tokens, the root's version, ignored properties.
         /// </summary>
         public bool IsAudited(IProperty property, AuditModel configuration) =>
             audited.GetOrAdd(property, p =>
-                !(!SaysWhoOwns(p) && (p.IsPrimaryKey() || p.IsShadowProperty() && p.IsForeignKey())
+                !(!SaysWhoOwns(p) && (p.IsPrimaryKey() || p.IsShadowProperty() && p.IsForeignKey() && !Configuration.Rules.ContainsKey(p.Name))
                   || Paths.All(path => path.ForeignKeys.Count > 0 && path.ForeignKeys[0].Properties.Contains(p))
                   || ((IEntityType)p.DeclaringType).FindDiscriminatorProperty() == p
                   || p.IsConcurrencyToken && p.ValueGenerated == ValueGenerated.OnAddOrUpdate
