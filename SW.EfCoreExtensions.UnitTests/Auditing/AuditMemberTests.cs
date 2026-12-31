@@ -53,6 +53,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         public string JobId { get; set; }
         public int? BillId { get; set; }
         public decimal Amount { get; set; }
+        public bool Deleted { get; set; }
         public Waiver Waiver { get; set; }
     }
 
@@ -81,11 +82,12 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
     {
         public static readonly AuditModel Audit = AuditModel.Configure(a =>
         {
+            a.SoftDelete("Deleted");
             a.Root<Client>("client");
             a.Root<Job>("job");
             a.Root<Bill>("bill").UnrecordedWhile(b => b.Status == "Unconfirmed").Json<BillTerms>(b => b.Terms).Json<BillStep>(b => b.Steps, "step", s => s.Code, s => s.Code)
                 .Reference("Terms.PolicyId", "policy").Reference("ReplacesId", "bill").Kind("date", "Terms.From");
-            a.Entity<Fee>("fee").Label(f => f.ClientId).MemberOf<Bill>(limit: 3).Otherwise<Client>().NamedWhen(f => f.Amount < 0, "refund");
+            a.Entity<Fee>("fee").Label(f => f.ClientId).MatchBy(f => new { f.ClientId, f.JobId }).MemberOf<Bill>(limit: 3).Otherwise<Client>().NamedWhen(f => f.Amount < 0, "refund");
             a.Entity<Waiver>("waiver").Within<Job>().Within<Client>().Otherwise<Client>();
             a.Entity<Settlement>("settlement").With(x => new { x.Receipt.Reference });
         });
@@ -192,6 +194,30 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                 bill.Fees.Clear();
             });
             Assert.AreEqual("bill 1: Modified bill 1 [feeCount >AuditRowCounts { Added = 0, Modified = 0, Removed = 7 }, status draft>empty]", gone[0]);
+        }
+
+        [TestMethod]
+        public async Task A_fee_marked_as_deleted_and_one_in_its_place_are_compared_by_what_it_was()
+        {
+            await Edit(async db => (await OfJob(db)).BillId = 1);
+            CollectionAssert.AreEqual(new[]
+            {
+                "bill 1: Removed fee 1 [amount 10.0>, clientId ACME>, jobId J1>]",
+                "job J1: Modified fee 3 [amount 10.0>12, billId 1>]",
+            }, await Edit(async db =>
+            {
+                var old = await OfJob(db);
+                (old.Deleted, old.BillId, old.Amount) = (true, null, 0);
+                db.Add(new Fee { ClientId = "ACME", JobId = "J1", Amount = 12 });
+            }));
+
+            // Still on the bill, and gone from it all the same.
+            await Edit(async db => (await db.Set<Fee>().SingleAsync(f => f.Id == 3)).BillId = 1);
+            CollectionAssert.AreEqual(new[]
+            {
+                "bill 1: Removed fee 3 [amount 12.0>, clientId ACME>, jobId J1>]",
+                "job J1: Removed fee 3 [amount 12.0>, billId 1>, clientId ACME>]",
+            }, await Edit(async db => (await db.Set<Fee>().SingleAsync(f => f.Id == 3)).Deleted = true));
         }
 
         [TestMethod]

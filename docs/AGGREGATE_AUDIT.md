@@ -47,7 +47,7 @@ public class ShopContext : DbContext
 | `.With(x => new { x.Payment.Reference, x.Payment.PaidOn })` | Values of a record the row points at, written with it when it is added or removed (`payment.reference`), for a record without a history of its own. Only read when it is loaded or new in the same save. |
 | `.Ignore(...)`, `IgnoreProperties(...)` | Leaves properties out of one entity, or of all. Owned members by dotted CLR path: `"ShipTo.Notes"`. Applies to adds as well, so a secret is never written. |
 | `.FieldName(x => x.Prop, "name")` | Pins a field's name, so renaming the C# property doesn't change what history says. By path for a value inside another: `"Prices[].ZIP"`. |
-| `SoftDelete("Deleted")` | A `false → true` change of that flag reads as `Removed`. |
+| `SoftDelete("Deleted")` | A `false → true` change of that flag reads as `Removed`. The flag itself is written only when it goes back. |
 | `Root<T>(…, title: x => x.Name)` | What people call the record, reported as `RootTitle`. |
 | `.Scope(x => new { x.CompanyId })` | Whom the record belongs to, reported as `Scope` under the names given here. Roots only. |
 | `.Link("warehouse", x => x.WarehouseCode)` | Another record the change should also be found from, reported in `Links`. A list gives one link per value; a changed key gives the old and the new. Roots only. |
@@ -98,7 +98,7 @@ Each `AuditChange` has `Entity`, `Key`, `Label`, `Operation` (`Added`, `Modified
 
 - **Modified:** the fields whose values differ, compared with each property's `ValueComparer`. A row whose only changes are ignored properties produces nothing, so audit columns alone never make a change set.
 - **Added:** every audited field that isn't null.
-- **Removed:** every old value that wasn't null. A soft delete lists what changed with it.
+- **Removed:** every old value that wasn't null. A soft-deleted child lists them too; a soft-deleted root, which can still be opened, lists what changed with it.
 - **Dictionaries** (a `jsonb` `Dictionary<string, string>`, for instance) are diffed per key: `notes.gift: no → yes`.
 - **Scalar arrays and lists** are written whole, old and new.
 - **Never fields:** primary keys; the foreign key that leads to the root (the change set already says where the row belongs); shadow foreign keys; discriminators; store-generated concurrency tokens such as `xmin`; the root's version.
