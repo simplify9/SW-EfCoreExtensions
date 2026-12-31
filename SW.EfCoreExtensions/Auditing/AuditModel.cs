@@ -46,6 +46,12 @@ namespace SW.EfCoreExtensions
         public string RootName(Type clrType) =>
             Entities.FirstOrDefault(e => e.Root != null && e.ClrType.IsAssignableFrom(clrType))?.Name;
 
+        /// <summary>What a root is, by its audit name: for finding the records that a history refers to. Null when there is none.</summary>
+        public AuditRootType FindRoot(string name) =>
+            Entities.FirstOrDefault(e => e.Root != null && e.Name == name) is { } entity
+                ? new AuditRootType(name, entity.ClrType, entity.Root.KeyProperty, entity.Root.TitleProperty)
+                : null;
+
         AuditModel() { }
 
         public static AuditModel Configure(Action<AuditModelBuilder> configure)
@@ -69,6 +75,9 @@ namespace SW.EfCoreExtensions
         public IReadOnlyList<AuditVocabularyEntry> Describe(IModel model) => AuditVocabulary.Describe(Resolve(model));
     }
 
+    /// <summary>A root of an <see cref="AuditModel"/>: its class, and the properties that hold its key and title, when declared.</summary>
+    public sealed record AuditRootType(string Name, Type ClrType, string KeyProperty, string TitleProperty);
+
     /// <summary>One line of <see cref="AuditModel.Describe"/>.</summary>
     public sealed record AuditVocabularyEntry(string Root, string Entity, string Field, string Kind)
     {
@@ -83,6 +92,9 @@ namespace SW.EfCoreExtensions
 
         /// <summary>Computed by the application from other fields, not entered.</summary>
         public bool Derived { get; init; }
+
+        /// <summary>The entity's label is this field alone: a label that <see cref="Reference"/> can say more about. Not in the listing.</summary>
+        public bool IsLabel { get; init; }
 
         /// <summary>Tab-separated; what was declared beyond the kind comes last, only when there is any.</summary>
         public override string ToString()

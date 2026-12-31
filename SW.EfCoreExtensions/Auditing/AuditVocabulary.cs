@@ -119,6 +119,7 @@ namespace SW.EfCoreExtensions
                     Reference = rule?.Reference,
                     StaffOnly = rule?.StaffOnly == true,
                     Derived = rule?.Derived == true,
+                    IsLabel = entity.LabelProperties.Count == 1 && entity.LabelProperties[0] == clrPath,
                 };
             }
 

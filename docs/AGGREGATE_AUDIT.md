@@ -160,6 +160,8 @@ Whatever `.Money`, `.Reference`, `.StaffOnly` and `.Derived` say follows in a fi
 
 Commit it and diff it on pull requests. A removed or renamed field changes what history and change events say. The fix for an accidental rename is `.FieldName(...)`.
 
+`IsLabel` on an entry says that the entity's label is that field alone. With `Reference`, a reader can then show the other record's name in place of an id; `Audit.FindRoot(name)` gives the class, key and title of a root to look it up by.
+
 ## Limits
 
 - **Writes that bypass the change tracker are invisible:** `ExecuteUpdate`/`ExecuteDelete` and raw SQL. Record those with `RecordChangeSetsAsync`.
