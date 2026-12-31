@@ -48,7 +48,7 @@ namespace SW.EfCoreExtensions
 
         /// <summary>What an entity is, by its audit name: for finding the records that a history refers to. Null when there is none.</summary>
         public AuditEntityType Find(string name) =>
-            Entities.FirstOrDefault(e => e.Name == name) is { } entity
+            Entities.FirstOrDefault(e => e.Name == name || e.NamesWhen.Any(n => n.Name == name)) is { } entity
                 ? new AuditEntityType(name, entity.ClrType,
                     entity.Root != null ? entity.Root.KeyProperty : entity.LabelProperties.Count == 1 ? entity.LabelProperties[0] : null,
                     entity.Root?.TitleProperty)
@@ -196,6 +196,17 @@ namespace SW.EfCoreExtensions
         public AuditEntityBuilder<T> NamedIn(string path, string name)
         {
             entity.Places[path] = name;
+            return this;
+        }
+
+        /// <summary>
+        /// For a class that holds two things: what a row is called when <paramref name="when"/> holds (a fee that is a cost), so
+        /// that a history can tell them apart, or leave one out for some readers.
+        /// </summary>
+        public AuditEntityBuilder<T> NamedWhen(Func<T, bool> when, string name)
+        {
+            if (entity.Root != null) throw new InvalidOperationException($"{typeof(T).Name} is a root: its history is found by one name.");
+            entity.NamesWhen.Add((e => when((T)e), name));
             return this;
         }
 
@@ -461,6 +472,7 @@ namespace SW.EfCoreExtensions
         public AuditRootConfiguration Root { get; set; }
         public IReadOnlyList<string> LabelProperties { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> MatchProperties { get; set; }
+        public List<(Func<object, bool> When, string Name)> NamesWhen { get; } = new();
         /// <summary>For an owned class: its name by the navigations that lead to it.</summary>
         public Dictionary<string, string> Places { get; } = new(StringComparer.Ordinal);
         /// <summary>The roots whose history it is in; empty for all.</summary>
@@ -551,6 +563,10 @@ namespace SW.EfCoreExtensions
         /// <summary>Its audit name: the entity's, or the one given to the place that owns it.</summary>
         public string Name => name ??= Configuration.Places.GetValueOrDefault(Place(EntityType) ?? "", Configuration.Name);
         string name;
+
+        /// <summary>What one row of it is called.</summary>
+        public string NameOf(object row) => Configuration.NamesWhen.FirstOrDefault(n => n.When(row)).Name ?? Name;
+        public IEnumerable<string> Names => Configuration.NamesWhen.Select(n => n.Name).Prepend(Name);
 
         /// <summary>The navigations from the class that isn't owned to this one; null for one that isn't owned either.</summary>
         internal static string Place(IEntityType type)
