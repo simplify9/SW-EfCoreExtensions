@@ -22,8 +22,25 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
     {
         public int Id { get; set; }
         public string Status { get; set; }
+        /// <summary>JSON text of <see cref="BillTerms"/>.</summary>
+        public string Terms { get; set; }
+        /// <summary>JSON text of a list of <see cref="BillStep"/>.</summary>
+        public string Steps { get; set; }
         public List<Fee> Fees { get; set; } = new();
         public List<Settlement> Settlements { get; set; } = new();
+    }
+
+    public class BillTerms
+    {
+        public int? PolicyId { get; set; }
+        public DateTime? From { get; set; }
+        public BillStep First { get; set; }
+    }
+
+    public class BillStep
+    {
+        public string Code { get; set; }
+        public int Days { get; set; }
     }
 
     /// <summary>Of a job, or of the client when it has none, and on a bill for a while.</summary>
@@ -64,7 +81,8 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         {
             a.Root<Client>("client");
             a.Root<Job>("job");
-            a.Root<Bill>("bill");
+            a.Root<Bill>("bill").Json<BillTerms>(b => b.Terms).Json<BillStep>(b => b.Steps, "step", s => s.Code, s => s.Code)
+                .Reference("Terms.PolicyId", "policy").Kind("date", "Terms.From");
             a.Entity<Fee>("fee").Label(f => f.ClientId).MemberOf<Bill>(limit: 3).Otherwise<Client>().NamedWhen(f => f.Amount < 0, "refund");
             a.Entity<Waiver>("waiver").Within<Job>().Within<Client>().Otherwise<Client>();
             a.Entity<Settlement>("settlement").With(x => new { x.Receipt.Reference });
@@ -222,11 +240,29 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         }
 
         [TestMethod]
+        public async Task Json_kept_as_text_reads_like_the_object_it_is()
+        {
+            Assert.AreEqual("bill 1: Modified bill 1 [terms.first.days >2, terms.policyId >7]; Added step A [code >A, days >1]; Added step B [code >B, days >2]", (await Edit(async db =>
+            {
+                var bill = await db.Set<Bill>().SingleAsync();
+                bill.Terms = """{"policyId":7,"first":{"days":2}}""";
+                bill.Steps = """[{"code":"A","days":1},{"code":"B","days":2}]""";
+            })).Single());
+            Assert.AreEqual("bill 1: Modified bill 1 [terms.policyId 7>8]; Modified step B [days 2>3]", (await Edit(async db =>
+            {
+                var bill = await db.Set<Bill>().SingleAsync();
+                bill.Terms = """{"first":{"days":2,"code":null},"policyId":8}""";
+                bill.Steps = """[{"code":"B","days":3},{"code":"A","days":1}]""";
+            })).Single());
+        }
+
+        [TestMethod]
         public async Task The_vocabulary_lists_them_and_a_wrong_declaration_is_refused()
         {
             await using var db = Db();
             var lines = BillingDbContext.Audit.Describe(db.Model).Select(l => l.ToString().Replace('\t', ' ')).ToList();
-            CollectionAssert.IsSubsetOf(new[] { "bill bill feeCount counts?", "bill fee jobId string?", "bill settlement receipt.reference string?", "client fee billId integer?" }, lines);
+            CollectionAssert.IsSubsetOf(new[] { "bill bill feeCount counts?", "bill fee jobId string?", "bill settlement receipt.reference string?", "client fee billId integer?",
+                "bill bill terms.policyId integer? reference=policy", "bill bill terms.from date?", "bill step days integer?" }, lines);
             Assert.IsFalse(lines.Any(l => l.StartsWith("bill waiver") || l.StartsWith("job job feeCount")), "a waiver isn't shown on a bill");
 
             Task Capture(Action<AuditModelBuilder> more) => db.ChangeTracker.CaptureChangeSetsAsync(AuditModel.Configure(a =>

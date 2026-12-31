@@ -56,6 +56,7 @@ public class ShopContext : DbContext
 | `.WhenNone(x => x.Draft, x => x.Published)` | What an empty value stands for: a draft that is empty while nothing differs from the published one. A change from or to empty is written as one from or to that value. |
 | `.Summarize(x => x.Body)` | A large value is written as `AuditValueSummary(Bytes, Hash)`. |
 | `.Json(x => x.Options)` | An object kept in one column (JSON through a converter, or JSON text) is written member by member: `options.footer.text`. |
+| `.Json<Terms>(x => x.TermsJson)`, `.Json<Step>(x => x.StepsJson, "step", s => s.Code)` | The same two for JSON kept as text whose class is known: its members are listed, and can be declared by path (`"TermsJson.PolicyId"`). |
 | `.Json(x => x.Prices, "price", p => new { p.Zone, p.Weight })` | A list of objects in one column is compared row by row (below). |
 | `.Money(x => x.Fee, x => x.FeeCurrency)`, `.Reference(x => x.AgentId, "agent")`, `.StaffOnly(…)`, `.Derived(…)` | Say something about a field to whoever displays it. They change the vocabulary, not what is captured. |
 | `.Kind("date", x => x.InvoiceDate)` | Says what a value is where its type doesn't: a day kept in a `DateTime` (`date`), a time as somebody's clock showed it (`localdatetime`). A screen must convert neither to the reader's time zone. By path for a value inside another: `.Kind("date", "Prices[].ValidFrom")`. |

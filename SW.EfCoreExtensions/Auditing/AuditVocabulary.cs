@@ -96,6 +96,7 @@ namespace SW.EfCoreExtensions
             void Add(string clrPath, string name, Type type, bool nullable, int depth)
             {
                 entity.Rules.TryGetValue(clrPath, out var rule);
+                type = rule?.TextType ?? type;
                 if (rule?.Rows is { } rows)
                 {
                     var row = Rows[rows.Name] = new Listing(entity, model);
