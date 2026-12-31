@@ -259,6 +259,8 @@ namespace SW.EfCoreExtensions
                     continue;
 
                 var entity = model.Find(entry.Metadata);
+                if (entity?.Configuration.Excepted?.Invoke(entry.Entity) == true)
+                    continue;
                 if (entity != null)
                     raws.Add(Diff(entity, entry));
                 else if (entry.Metadata.IsOwned())
