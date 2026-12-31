@@ -94,6 +94,33 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         }
 
         [TestMethod]
+        public async Task A_label_and_a_link_that_name_a_record_made_in_the_same_save_have_its_real_key()
+        {
+            var model = AuditModel.Configure(a =>
+            {
+                a.Root<Order>("order", key: o => o.Number);
+                a.Root<Parcel>("parcel").Link("line", p => p.LineId).Scope(p => new { p.LineId });
+                a.Entity<ParcelItem>().Label(i => i.ParcelId);
+            });
+            var line = new OrderLine { Sku = "A" };
+            var parcel = new Parcel { Number = "P-2", Items = { new ParcelItem { Sku = "A" } } };
+            db.Add(new Order { Number = "O-2", Lines = { line }, Parcels = { parcel } });
+            // As a navigation between them would.
+            var lineId = db.Entry(parcel).Property(p => p.LineId);
+            (lineId.CurrentValue, lineId.IsTemporary) = (db.Entry(line).Property(l => l.Id).CurrentValue, true);
+
+            var capture = await db.ChangeTracker.CaptureChangeSetsAsync(model);
+            Assert.IsFalse(capture.KeysAreFinal);
+            await db.SaveChangesAsync();
+
+            var set = capture.Complete().Single(s => s.Root == "parcel");
+            Assert.IsTrue(line.Id > 0 && parcel.Id > 0);
+            Assert.AreEqual(line.Id, set.Links.Single().Key);
+            Assert.AreEqual(line.Id, set.Scope["lineId"]);
+            Assert.AreEqual($"{parcel.Id}", set.Changes.Single(c => c.Entity == "parcelItem").Label);
+        }
+
+        [TestMethod]
         public async Task A_grandchild_whose_parent_is_not_loaded_is_traced_to_its_root_with_one_lookup()
         {
             var context = await Seeded();
