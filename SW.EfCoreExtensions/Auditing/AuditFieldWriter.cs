@@ -123,7 +123,7 @@ namespace SW.EfCoreExtensions
                     var path = clrPath + "." + key;
                     if (entity.Ignored.Contains(path)) continue;
                     var field = name + "." + (old is IDictionary or JObject || @new is IDictionary or JObject ? key : Naming.Camel(key));
-                    if (secretKey?.Invoke(key) == true || model.SecretKey?.Invoke(key) == true)
+                    if ((secretKey ?? model.SecretKey)?.Invoke(key) == true)
                     {
                         if (!Same(a, b)) Masked.Add(field);
                         continue;

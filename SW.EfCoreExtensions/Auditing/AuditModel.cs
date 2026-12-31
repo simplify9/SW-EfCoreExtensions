@@ -262,7 +262,10 @@ namespace SW.EfCoreExtensions
             return this;
         }
 
-        /// <summary>The keys of one dictionary (or JSON value) that hold secrets.</summary>
+        /// <summary>
+        /// The keys of one dictionary (or JSON value) that hold secrets, instead of the model's rule: <c>_ => false</c>
+        /// for one whose keys are codes, not names, and only look like it.
+        /// </summary>
         public AuditEntityBuilder<T> SecretKeys(Expression<Func<T, object>> dictionary, Func<string, bool> isSecret)
         {
             entity.Rule(MemberNames.Single(dictionary)).SecretKey = isSecret;
