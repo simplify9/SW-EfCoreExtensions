@@ -388,6 +388,23 @@ namespace SW.EfCoreExtensions
             return this;
         }
 
+        /// <summary>JSON kept as text, whose shape is <typeparamref name="TValue"/>: its members are listed, and can be declared, like any object's.</summary>
+        public AuditEntityBuilder<T> Json<TValue>(Expression<Func<T, string>> text, int depth = 6) where TValue : class
+        {
+            var rule = entity.Rule(MemberNames.Single(text));
+            rule.Depth = depth;
+            rule.TextType = typeof(TValue);
+            return this;
+        }
+
+        /// <summary>A list of objects kept as JSON text, compared row by row.</summary>
+        public AuditEntityBuilder<T> Json<TRow>(Expression<Func<T, string>> text, string name, Func<TRow, object> keyBy,
+            Func<TRow, string> label = null, int limit = 2000)
+        {
+            entity.Rule(MemberNames.Single(text)).Rows = AuditRowsRule.For(name, keyBy, label, limit);
+            return this;
+        }
+
         /// <summary>
         /// What an empty <paramref name="property"/> stands for, like a draft that is empty while nothing differs from what
         /// is published: a change from or to empty is written as one from or to that. <paramref name="value"/> reads it from
@@ -537,6 +554,8 @@ namespace SW.EfCoreExtensions
         public Func<string, bool> SecretKey { get; set; }
         public bool Summary { get; set; }
         public int? Depth { get; set; }
+        /// <summary>For JSON kept as text: the class it is written from.</summary>
+        public Type TextType { get; set; }
         public AuditRowsRule Rows { get; set; }
         public Func<object, object> WhenNone { get; set; }
         public string CurrencyPath { get; set; }

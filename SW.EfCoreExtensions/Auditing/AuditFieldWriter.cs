@@ -108,8 +108,8 @@ namespace SW.EfCoreExtensions
 
             if (rule?.Depth > 0)
             {
-                old = Parsed(old);
-                @new = Parsed(@new);
+                old = Parsed(old, rule.TextType);
+                @new = Parsed(@new, rule.TextType);
             }
             // Dictionaries are written per key whether declared or not; other objects only as deep as declared.
             if (old is IDictionary || @new is IDictionary || depth > 0 && (HasMembers(old) || HasMembers(@new)))
@@ -258,12 +258,12 @@ namespace SW.EfCoreExtensions
         static object Unwrap(object value) => value is JValue json ? json.Value : value;
 
         /// <summary>JSON kept as text is read, so its members can be compared. Other text stays text.</summary>
-        static object Parsed(object value)
+        static object Parsed(object value, Type type)
         {
             if (value is not string text) return value;
             var trimmed = text.TrimStart();
             if (trimmed.Length == 0 || trimmed[0] is not ('{' or '[')) return value;
-            try { return JToken.Parse(text); }
+            try { return type == null ? JToken.Parse(text) : JsonConvert.DeserializeObject(text, type); }
             catch (JsonException) { return value; }
         }
 
