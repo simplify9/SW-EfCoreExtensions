@@ -29,6 +29,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         public string FeeCurrency { get; set; }
         public string Note { get; set; }
         public Dictionary<string, string> Settings { get; set; } = new();
+        public Dictionary<string, string> Codes { get; set; } = new();
         public PriceOptions Options { get; set; } = new();
         public string LayoutJson { get; set; }
         public List<PriceListBreak> Breaks { get; set; } = new();
@@ -78,6 +79,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                 .Scope(p => new { p.CompanyId, AccountId = p.OwnerCode })
                 .Link("region", p => p.Regions)
                 .Secret(p => p.Password)
+                .SecretKeys(p => p.Codes, _ => false)
                 .Summarize(p => p.Body)
                 .Money(p => p.Fee, p => p.FeeCurrency)
                 .Reference(p => p.OwnerCode, "customer")
@@ -97,6 +99,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             modelBuilder.Entity<PriceList>(b =>
             {
                 Json(b.Property(p => p.Settings));
+                Json(b.Property(p => p.Codes));
                 Json(b.Property(p => p.Options));
                 Json(b.Property(p => p.Regions));
                 b.HasMany(p => p.Breaks).WithOne().HasForeignKey(x => x.PriceListId);
@@ -248,6 +251,22 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
 
             var only = await Edit(p => p.Password = "new-secret");
             Assert.AreEqual("password", only.Changes.Single().Masked.Single(), "a change of nothing but a secret is still a change");
+        }
+
+        [TestMethod]
+        public async Task A_dictionary_of_codes_has_a_rule_of_its_own()
+        {
+            var set = await Edit(p => { p.Codes["password"] = "P1"; p.Settings["password"] = "new-secret"; });
+            Assert.AreEqual(new AuditFieldChange(null, "P1"), set.Changes.Single().Fields["codes.password"]);
+            CollectionAssert.AreEqual(new[] { "settings.password" }, set.Changes.Single().Masked.ToArray());
+
+            await using var db = Db();
+            var id = await db.Set<PriceList>().Select(p => p.Id).SingleAsync();
+            var capture = await db.RecordChangeSetsAsync<PriceList>(model, [id], _ =>
+                [new AuditChange("pricelist", AuditOperation.Modified, new Dictionary<string, AuditFieldChange> { ["codes.password"] = new(null, "P2"), ["settings.password"] = new(null, "new-secret") })]);
+            var change = capture.Complete().Single().Changes.Single();
+            CollectionAssert.AreEqual(new[] { "codes.password" }, change.Fields.Keys.ToArray());
+            CollectionAssert.AreEqual(new[] { "settings.password" }, change.Masked.ToArray());
         }
 
         [TestMethod]

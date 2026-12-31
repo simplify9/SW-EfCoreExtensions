@@ -115,8 +115,10 @@ namespace SW.EfCoreExtensions
             var entity = model.Entities.FirstOrDefault(e => e.Configuration.Name == change.Entity)?.Configuration;
             if (entity == null) return;
             var secret = entity.Rules.Where(r => r.Value.Secret).Select(r => entity.FieldName(r.Key)).ToHashSet(StringComparer.Ordinal);
+            var own = entity.Rules.Where(r => r.Value.SecretKey != null).Select(r => (In: entity.FieldName(r.Key) + ".", r.Value.SecretKey)).ToList();
             var masked = change.Fields.Keys.Where(f => secret.Contains(f)
-                || f.LastIndexOf('.') is >= 0 and var dot && model.Configuration.SecretKey?.Invoke(f[(dot + 1)..]) == true).ToList();
+                || f.LastIndexOf('.') is >= 0 and var dot
+                    && (own.FirstOrDefault(r => f.StartsWith(r.In, StringComparison.Ordinal)).SecretKey ?? model.Configuration.SecretKey)?.Invoke(f[(dot + 1)..]) == true).ToList();
             if (masked.Count == 0) return;
             change.Fields = change.Fields.Where(f => !masked.Contains(f.Key)).ToDictionary(f => f.Key, f => f.Value, StringComparer.Ordinal);
             change.Masked = change.Masked.Concat(masked).Distinct().ToList();

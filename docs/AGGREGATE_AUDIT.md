@@ -48,7 +48,7 @@ public class ShopContext : DbContext
 | `.Link("warehouse", x => x.WarehouseCode)` | Another record the change should also be found from, reported in `Links`. A list gives one link per value; a changed key gives the old and the new. Roots only. |
 | `.CreatedByImport()` | The root's creation says how many children it came with (`lineCount: 120`); children are written one by one only when they change later. Roots only. |
 | `.Secret(x => x.Password)` | Never written, old or new. The field is named in `AuditChange.Masked`. Members of owned or JSON values by dotted path: `.Secret("Options.Smtp.Password")`, `.Secret("Rows[].Token")`. |
-| `SecretKeys(key => …)` | The same for every dictionary and JSON key of the model that the predicate accepts. `.SecretKeys(x => x.Settings, key => …)` for one dictionary. |
+| `SecretKeys(key => …)` | The same for every dictionary and JSON key of the model that the predicate accepts. `.SecretKeys(x => x.Settings, key => …)` gives one dictionary a rule of its own instead: `_ => false` where the keys are codes that only look like a name. |
 | `.Summarize(x => x.Body)` | A large value is written as `AuditValueSummary(Bytes, Hash)`. |
 | `.Json(x => x.Options)` | An object kept in one column (JSON through a converter, or JSON text) is written member by member: `options.footer.text`. |
 | `.Json(x => x.Prices, "price", p => new { p.Zone, p.Weight })` | A list of objects in one column is compared row by row (below). |
