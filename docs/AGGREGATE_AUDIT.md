@@ -41,6 +41,16 @@ public class ShopContext : DbContext
 | `.Ignore(...)`, `IgnoreProperties(...)` | Leaves properties out of one entity, or of all. Owned members by dotted CLR path: `"ShipTo.Notes"`. Applies to adds as well, so a secret is never written. |
 | `.FieldName(x => x.Prop, "name")` | Pins a field's name, so renaming the C# property doesn't change what history says. |
 | `SoftDelete("Deleted")` | A `false → true` change of that flag reads as `Removed`. |
+| `Root<T>(…, title: x => x.Name)` | What people call the record, reported as `RootTitle`. |
+| `.Scope(x => new { x.CompanyId })` | Whom the record belongs to, reported as `Scope` under the names given here. Roots only. |
+| `.Link("warehouse", x => x.WarehouseCode)` | Another record the change should also be found from, reported in `Links`. A list gives one link per value; a changed key gives the old and the new. Roots only. |
+| `.CreatedByImport()` | The root's creation says how many children it came with (`lineCount: 120`); children are written one by one only when they change later. Roots only. |
+| `.Secret(x => x.Password)` | Never written, old or new. The field is named in `AuditChange.Masked`. Members of owned or JSON values by dotted path: `.Secret("Options.Smtp.Password")`, `.Secret("Rows[].Token")`. |
+| `SecretKeys(key => …)` | The same for every dictionary and JSON key of the model that the predicate accepts. `.SecretKeys(x => x.Settings, key => …)` for one dictionary. |
+| `.Summarize(x => x.Body)` | A large value is written as `AuditValueSummary(Bytes, Hash)`. |
+| `.Json(x => x.Options)` | An object kept in one column (JSON through a converter, or JSON text) is written member by member: `options.footer.text`. |
+| `.Json(x => x.Prices, "price", p => new { p.Zone, p.Weight })` | A list of objects in one column is compared row by row (below). |
+| `.Money(x => x.Fee, x => x.FeeCurrency)`, `.Reference(x => x.AgentId, "agent")`, `.StaffOnly(…)`, `.Derived(…)` | Say something about a field to whoever displays it. They change the vocabulary, not what is captured. |
 
 ## Capture
 
@@ -83,6 +93,15 @@ Each `AuditChange` has `Entity`, `Key`, `Label`, `Operation` (`Added`, `Modified
 - **Scalar arrays and lists** are written whole, old and new.
 - **Never fields:** primary keys; the foreign key that leads to the root (the change set already says where the row belongs); shadow foreign keys; discriminators; store-generated concurrency tokens such as `xmin`; the root's version.
 
+### Lists of objects in one column
+
+With `.Json(x => x.Prices, "price", keyBy)`, each added, changed or removed row is a change of its own, with the entity name given and the key `keyBy` returns:
+
+- The list may sit inside another JSON value: `x => x.Options.Prices`.
+- When the list belongs to an entity under the root, the key starts with that entity's: `{ "break": 9, "zone": "Z1" }`.
+- The order of the rows doesn't matter. If a key isn't unique, the list is written whole, old and new.
+- Above `limit` changed rows (2,000 by default), one field holds the counts instead: `AuditRowCounts(Added, Modified, Removed)`.
+
 ### Rows that move or get replaced
 
 - **A row moved to another root,** or detached by a nulled optional foreign key, is `Removed` (with its old values) from the root it left, and `Added` to the one it joined.
@@ -107,6 +126,21 @@ Identity keys are temporary until the save. `KeysAreFinal` says whether `Complet
 - **A tracked root keeps its state.** The new value is set as both current and original, so the save doesn't write it again, and a root that only had child changes stays `Unchanged`.
 - **Why a version:** consumers of the change sets (a history view, an index, a projection) can order them, ignore duplicates and late arrivals, and notice a gap. None of that can be added later.
 
+## Writes the tracker doesn't see
+
+`ExecuteUpdate`, raw SQL and bulk imports leave nothing in the change tracker. Record them in the transaction that makes the change:
+
+```csharp
+var capture = await context.RecordChangeSetsAsync<Order>(Audit, orderIds, id => new[]
+{
+    new AuditChange("order", AuditOperation.Modified, new Dictionary<string, AuditFieldChange> { ["status"] = new("open", "closed") }),
+});
+await capture.BumpVersionsAsync();
+Write(capture.Complete());
+```
+
+The root's key, title, scope and links are read from the database. A field declared secret is moved to `Masked` here too.
+
 ## Vocabulary
 
 `Audit.Describe(context.Model)` lists every field the model can write, one line per root, entity and field:
@@ -118,10 +152,12 @@ order	line	quantity	number
 order	parcelItem	serials	list<string>?
 ```
 
+Whatever `.Money`, `.Reference`, `.StaffOnly` and `.Derived` say follows in a fifth column: `fee  number  currency=feeCurrency`. Secrets have the kind `secret`, summaries `summary`.
+
 Commit it and diff it on pull requests. A removed or renamed field changes what history and change events say. The fix for an accidental rename is `.FieldName(...)`.
 
 ## Limits
 
-- **Writes that bypass the change tracker are invisible:** `ExecuteUpdate`/`ExecuteDelete` and raw SQL. Audit those yourself.
+- **Writes that bypass the change tracker are invisible:** `ExecuteUpdate`/`ExecuteDelete` and raw SQL. Record those with `RecordChangeSetsAsync`.
 - **An owned value whose columns are all null loads as null.** If the CLR property has an initializer, EF never tracks the object it left there, so edits to it are neither saved nor audited. Make sure such values have a non-null column, or assign a new instance.
 - **No complex types (`ComplexProperty`) and no many-to-many skip navigations yet.**

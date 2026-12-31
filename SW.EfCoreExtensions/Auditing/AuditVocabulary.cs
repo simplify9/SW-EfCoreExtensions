@@ -15,25 +15,33 @@ namespace SW.EfCoreExtensions
             var lines = new List<AuditVocabularyEntry>();
             foreach (var entity in model.Entities.OrderBy(e => e.Configuration.Order))
             {
-                var fields = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                var listing = new Listing(entity.Configuration, model.Configuration);
                 foreach (var type in entity.EntityType.GetDerivedTypesInclusive())
                 {
                     foreach (var property in type.GetDeclaredProperties().Concat(type == entity.EntityType ? type.GetProperties() : Enumerable.Empty<IProperty>()))
                         if (entity.IsAudited(property, model.Configuration))
-                            Add(fields, entity.Configuration.FieldName(property.Name), property);
+                            listing.Add(property.Name, entity.Configuration.FieldName(property.Name), property.ClrType, property.IsNullable);
                     foreach (var navigation in type.GetDeclaredNavigations().Where(n => n.ForeignKey.IsOwnership && n.TargetEntityType.IsOwned()))
-                        Owned(fields, entity, model.Configuration, navigation, navigation.Name);
+                        Owned(listing, entity, model.Configuration, navigation, navigation.Name);
                 }
 
+                if (entity.Configuration.Root?.CreatedByImport == true)
+                    foreach (var child in model.Entities.Where(e => e != entity && e.Paths.Any(p => p.Root == entity.Configuration.Root)))
+                        listing.Fields[child.Configuration.Name + "Count"] = new AuditVocabularyEntry(null, null, null, "integer?");
+
                 foreach (var root in entity.Paths.Select(p => p.Root.Name).Distinct())
-                    foreach (var (field, kind) in fields)
-                        lines.Add(new AuditVocabularyEntry(root, entity.Configuration.Name, field, kind));
+                {
+                    foreach (var (field, line) in listing.Fields)
+                        lines.Add(line with { Root = root, Entity = entity.Configuration.Name, Field = field });
+                    foreach (var (name, row) in listing.Rows)
+                        foreach (var (field, line) in row.Fields)
+                            lines.Add(line with { Root = root, Entity = name, Field = field });
+                }
             }
             return lines;
         }
 
-        static void Owned(SortedDictionary<string, string> fields, ResolvedEntity owner, AuditModel configuration,
-            INavigation navigation, string clrPrefix)
+        static void Owned(Listing listing, ResolvedEntity owner, AuditModel configuration, INavigation navigation, string clrPrefix)
         {
             if (owner.Configuration.Ignored.Contains(clrPrefix)) return;
             var target = navigation.TargetEntityType;
@@ -46,21 +54,78 @@ namespace SW.EfCoreExtensions
                 var name = owner.Configuration.FieldName(clrPath);
                 if (navigation.IsCollection)
                     name = owner.Configuration.FieldName(clrPrefix) + "[]." + name[(owner.Configuration.FieldName(clrPrefix).Length + 1)..];
-                Add(fields, name, property);
+                listing.Add(clrPath, name, property.ClrType, property.IsNullable);
             }
             foreach (var nested in target.GetNavigations().Where(n => n.ForeignKey.IsOwnership && n.TargetEntityType.IsOwned()))
-                Owned(fields, owner, configuration, nested, path + "." + nested.Name);
+                Owned(listing, owner, configuration, nested, path + "." + nested.Name);
         }
 
-        static void Add(SortedDictionary<string, string> fields, string name, IProperty property)
+        /// <summary>One entity's fields, following the same rules <see cref="AuditFieldWriter"/> writes by.</summary>
+        sealed class Listing
         {
-            var type = property.ClrType;
-            if (Dictionary(type) is { } valueType)
+            readonly AuditEntityConfiguration entity;
+            readonly AuditModel model;
+
+            public Listing(AuditEntityConfiguration entity, AuditModel model)
             {
-                fields[name + ".*"] = Kind(valueType) + "?";
-                return;
+                this.entity = entity;
+                this.model = model;
             }
-            fields[name] = Kind(type) + (property.IsNullable ? "?" : "");
+
+            public SortedDictionary<string, AuditVocabularyEntry> Fields { get; } = new(StringComparer.Ordinal);
+            public SortedDictionary<string, Listing> Rows { get; } = new(StringComparer.Ordinal);
+
+            public void Add(string clrPath, string name, Type type, bool nullable) =>
+                Add(clrPath, name, type, nullable, entity.DepthOf(clrPath));
+
+            void Add(string clrPath, string name, Type type, bool nullable, int depth)
+            {
+                entity.Rules.TryGetValue(clrPath, out var rule);
+                if (rule?.Rows is { } rows)
+                {
+                    var row = Rows[rows.Name] = new Listing(entity, model);
+                    foreach (var member in AuditFieldWriter.Properties(rows.RowType))
+                        row.Member(clrPath + "[]." + member.Name, Naming.Camel(member.Name), member.Name, member.PropertyType, 2);
+                    return;
+                }
+
+                string kind = rule?.Secret == true ? "secret" : rule?.Summary == true ? "summary" : null;
+                if (kind == null && Dictionary(type) is { } valueType)
+                {
+                    name += ".*";
+                    kind = Kind(valueType);
+                    nullable = true;
+                }
+                else if (kind == null && depth > 0 && Kind(type) == "object")
+                {
+                    foreach (var member in AuditFieldWriter.Properties(type))
+                        Member(clrPath + "." + member.Name, name + "." + Naming.Camel(member.Name), member.Name, member.PropertyType, depth - 1);
+                    return;
+                }
+                else if (kind == null && rule?.Depth > 0 && type == typeof(string))
+                {
+                    name += ".*"; // JSON text: its members aren't known here
+                    kind = "object";
+                }
+
+                Fields[name] = new AuditVocabularyEntry(null, null, null, (kind ?? Kind(type)) + (nullable ? "?" : ""))
+                {
+                    Currency = rule?.CurrencyPath == null ? null : entity.FieldName(rule.CurrencyPath),
+                    Reference = rule?.Reference,
+                    StaffOnly = rule?.StaffOnly == true,
+                    Derived = rule?.Derived == true,
+                };
+            }
+
+            /// <summary>A member of a JSON value. It may always be missing, so it is always nullable.</summary>
+            void Member(string clrPath, string name, string key, Type type, int depth)
+            {
+                if (entity.Ignored.Contains(clrPath)) return;
+                if (model.SecretKey?.Invoke(key) == true)
+                    Fields[name] = new AuditVocabularyEntry(null, null, null, "secret?");
+                else
+                    Add(clrPath, name, type, true, depth);
+            }
         }
 
         static Type Dictionary(Type type)

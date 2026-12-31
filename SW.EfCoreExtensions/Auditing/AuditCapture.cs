@@ -26,6 +26,18 @@ namespace SW.EfCoreExtensions
         public static Task<AuditCapture> CaptureChangeSetsAsync(this ChangeTracker changeTracker, AuditModel model,
             CancellationToken cancellationToken = default) =>
             AuditCapture.CaptureAsync(changeTracker, model, cancellationToken);
+
+        /// <summary>
+        /// Change sets for writes the tracker never sees (<c>ExecuteUpdate</c>, raw SQL, a bulk import), one per root:
+        /// what <paramref name="changes"/> returns for its id. The keys, titles, scope and links are read from the
+        /// database, and <see cref="AuditCapture.BumpVersionsAsync"/> works as for a captured save. Call it in the
+        /// transaction that makes the change. Values of fields declared secret are dropped, and named in
+        /// <see cref="AuditChange.Masked"/> instead.
+        /// </summary>
+        public static Task<AuditCapture> RecordChangeSetsAsync<TRoot>(this DbContext context, AuditModel model,
+            IEnumerable<object> rootIds, Func<object, IReadOnlyList<AuditChange>> changes,
+            CancellationToken cancellationToken = default) where TRoot : class =>
+            AuditCapture.RecordAsync(context, model, typeof(TRoot), rootIds, changes, cancellationToken);
     }
 
     /// <summary>
@@ -70,6 +82,44 @@ namespace SW.EfCoreExtensions
             var capture = new AuditCapture(tracker.Context, configuration.Resolve(tracker.Context.Model));
             await capture.RunAsync(tracker, ct);
             return capture;
+        }
+
+        internal static async Task<AuditCapture> RecordAsync(DbContext context, AuditModel configuration, Type rootType,
+            IEnumerable<object> rootIds, Func<object, IReadOnlyList<AuditChange>> changes, CancellationToken ct)
+        {
+            var capture = new AuditCapture(context, configuration.Resolve(context.Model));
+            var root = capture.model.Entities.FirstOrDefault(e => e.Configuration.Root != null && e.EntityType.ClrType.IsAssignableFrom(rootType))
+                       ?? throw new InvalidOperationException($"{rootType.Name} is not a root of the audit model.");
+            var pk = root.EntityType.FindPrimaryKey().Properties;
+            var commitId = Guid.NewGuid();
+            var capturedAt = DateTime.UtcNow;
+            foreach (var given in rootIds.Distinct())
+            {
+                var id = pk.Count == 1 ? ConvertTo(given, pk[0].ClrType) : given;
+                var made = changes(given)?.ToList();
+                if (made == null || made.Count == 0) continue;
+                foreach (var change in made) capture.Mask(change);
+                capture.changeSets.Add(new AuditChangeSet
+                {
+                    Id = Guid.CreateVersion7(), CommitId = commitId, CapturedAt = capturedAt, Root = root.Configuration.Name,
+                    RootConfiguration = root.Configuration.Root, RootId = id, Changes = made, DomainEvents = Array.Empty<object>(),
+                });
+            }
+            await capture.DescribeRootsAsync(ct);
+            return capture;
+        }
+
+        /// <summary>A handler that names its own fields can't write a secret by mistake either.</summary>
+        void Mask(AuditChange change)
+        {
+            var entity = model.Entities.FirstOrDefault(e => e.Configuration.Name == change.Entity)?.Configuration;
+            if (entity == null) return;
+            var secret = entity.Rules.Where(r => r.Value.Secret).Select(r => entity.FieldName(r.Key)).ToHashSet(StringComparer.Ordinal);
+            var masked = change.Fields.Keys.Where(f => secret.Contains(f)
+                || f.LastIndexOf('.') is >= 0 and var dot && model.Configuration.SecretKey?.Invoke(f[(dot + 1)..]) == true).ToList();
+            if (masked.Count == 0) return;
+            change.Fields = change.Fields.Where(f => !masked.Contains(f.Key)).ToDictionary(f => f.Key, f => f.Value, StringComparer.Ordinal);
+            change.Masked = change.Masked.Concat(masked).Distinct().ToList();
         }
 
         /// <summary>
@@ -149,6 +199,15 @@ namespace SW.EfCoreExtensions
                     if (change.ReplacedEntry != null && change.ReplacedKey == null)
                         change.ReplacedKey = KeyOf(change.ReplacedEntry, original: true);
                 }
+                // A row of a JSON list is named by its own key, and by its holder's when that isn't the root itself.
+                foreach (var change in set.Changes.Where(c => c.Key == null && c.RowKey != null))
+                {
+                    var key = new Dictionary<string, object>(StringComparer.Ordinal);
+                    if (change.Holder.Entity != set.Root)
+                        key[change.Holder.Entity] = change.Holder.Key.Count == 1 ? change.Holder.Key.Values.First() : KeyString(change.Holder.Key);
+                    foreach (var (name, value) in change.RowKey) key[name] = value;
+                    change.Key = key;
+                }
             }
 
             foreach (var (change, field, entry, property) in temporaryFields)
@@ -203,12 +262,8 @@ namespace SW.EfCoreExtensions
                     raw = Diff(entity, owner); // an unchanged owner: no fields of its own, but a label
                     raws.Add(raw);
                 }
-                foreach (var (name, change) in owned.Fields)
-                {
-                    Put(raw.Fields, name, change.Old, change.New);
-                    if (raw.Snapshot != null)
-                        raw.Snapshot[name] = raw.Operation == AuditOperation.Removed ? change.Old : change.New;
-                }
+                foreach (var (path, name, old, @new) in owned.Values)
+                    raw.Write(path, name, old, @new);
             }
 
             // Where does each change belong? Collect every walk first, so lookups for parents that
@@ -288,7 +343,15 @@ namespace SW.EfCoreExtensions
             {
                 var changes = Changes(set);
                 FoldMatches(changes);
-                changes.RemoveAll(c => c.Operation == AuditOperation.Modified && c.Fields.Count == 0);
+                foreach (var change in changes.Where(c => c.Rows != null).ToList())
+                    foreach (var row in change.Rows)
+                    {
+                        row.Holder = change;
+                        row.Order = change.Order;
+                        changes.Add(row);
+                    }
+                changes.RemoveAll(c => c.Operation == AuditOperation.Modified && c.Fields.Count == 0 && c.Masked.Count == 0);
+                CountImported(set, changes);
                 if (changes.Count == 0) continue;
 
                 changes.Sort((a, b) =>
@@ -297,7 +360,9 @@ namespace SW.EfCoreExtensions
                     var bRoot = b.Entry == set.RootEntry && b.Entry != null ? 0 : 1;
                     if (aRoot != bRoot) return aRoot.CompareTo(bRoot);
                     if (a.Order != b.Order) return a.Order.CompareTo(b.Order);
-                    return string.CompareOrdinal(KeyString(a.Key), KeyString(b.Key));
+                    if (a.RowKey == null != (b.RowKey == null)) return a.RowKey == null ? -1 : 1;
+                    var byEntity = string.CompareOrdinal(a.Entity, b.Entity);
+                    return byEntity != 0 ? byEntity : string.CompareOrdinal(KeyString(a.Key ?? a.RowKey), KeyString(b.Key ?? b.RowKey));
                 });
 
                 set.DomainEvents = changes.Select(c => c.Entry?.Entity)
@@ -309,7 +374,18 @@ namespace SW.EfCoreExtensions
                 changeSets.Add(set);
             }
 
-            await FillRootKeysAsync(ct);
+            await DescribeRootsAsync(ct);
+        }
+
+        /// <summary>A root that an import creates says how many children it came with, not each of them.</summary>
+        static void CountImported(AuditChangeSet set, List<AuditChange> changes)
+        {
+            var own = changes.FirstOrDefault(c => c.Entry != null && c.Entry == set.RootEntry);
+            if (!set.RootConfiguration.CreatedByImport || own?.Operation != AuditOperation.Added) return;
+            var fields = (Dictionary<string, AuditFieldChange>)own.Fields;
+            foreach (var children in changes.Where(c => c != own).GroupBy(c => c.Entity))
+                fields[children.Key + "Count"] = new AuditFieldChange(null, children.Count());
+            changes.RemoveAll(c => c != own);
         }
 
         static List<AuditChange> Changes(AuditChangeSet set) => (List<AuditChange>)set.Changes;
@@ -337,7 +413,7 @@ namespace SW.EfCoreExtensions
                 _ => AuditOperation.Modified,
             };
 
-            var raw = new RawChange(entity, entry, operation);
+            var raw = new RawChange(entity, entry, operation, model.Configuration);
             foreach (var property in entry.Metadata.GetProperties())
             {
                 if (!entity.IsAudited(property, model.Configuration)) continue;
@@ -347,19 +423,17 @@ namespace SW.EfCoreExtensions
                 switch (entry.State)
                 {
                     case EntityState.Added:
-                        raw.Snapshot[name] = value.CurrentValue;
-                        Put(raw.Fields, name, null, Snapshot(property, value.CurrentValue));
+                        raw.Write(property.Name, name, null, Snapshot(property, value.CurrentValue));
                         if (value.IsTemporary) raw.TemporaryFields.Add((name, property.Name));
                         break;
                     case EntityState.Deleted:
-                        raw.Snapshot[name] = value.OriginalValue;
-                        Put(raw.Fields, name, value.OriginalValue, null);
+                        raw.Write(property.Name, name, value.OriginalValue, null);
                         break;
                     default:
-                        raw.Snapshot[name] = value.CurrentValue;
+                        raw.Snapshot[name] = (property.Name, value.CurrentValue);
                         if (property == flag && operation == AuditOperation.Removed) break;
                         if (!property.GetValueComparer().Equals(value.OriginalValue, value.CurrentValue))
-                            Put(raw.Fields, name, value.OriginalValue, Snapshot(property, value.CurrentValue));
+                            raw.Writer.Write(property.Name, name, value.OriginalValue, Snapshot(property, value.CurrentValue));
                         break;
                 }
             }
@@ -389,8 +463,7 @@ namespace SW.EfCoreExtensions
             group.Add(entry);
 
             // Recompute the whole group each time: the pair of a replacement arrives in either order.
-            foreach (var name in owned.FieldsOf(prefix)) owned.Fields.Remove(name);
-            owned.ClearPrefix(prefix);
+            owned.Clear(prefix);
 
             var deleted = group.FirstOrDefault(e => e.State == EntityState.Deleted);
             var added = group.FirstOrDefault(e => e.State == EntityState.Added);
@@ -419,7 +492,7 @@ namespace SW.EfCoreExtensions
                     @new = added?.Property(property.Name).CurrentValue;
                 }
                 if (comparer.Equals(old, @new)) continue;
-                owned.Add(prefix, name, new AuditFieldChange(old, Snapshot(property, @new)));
+                owned.Add(prefix, clrPath, name, old, Snapshot(property, @new));
             }
         }
 
@@ -460,62 +533,25 @@ namespace SW.EfCoreExtensions
                 if (removed.Count != 1 || added.Count != 1) continue;
 
                 var (old, @new) = (removed[0], added[0]);
-                var fields = new Dictionary<string, AuditFieldChange>(StringComparer.Ordinal);
+                var writer = new AuditFieldWriter(old.Match.Entity, old.Match.Model);
                 foreach (var name in old.Match.Snapshot.Keys.Union(@new.Match.Snapshot.Keys))
                 {
-                    old.Match.Snapshot.TryGetValue(name, out var before);
+                    var had = old.Match.Snapshot.TryGetValue(name, out var before);
                     @new.Match.Snapshot.TryGetValue(name, out var after);
-                    Put(fields, name, before, after);
+                    writer.Write(had ? before.Path : after.Path, name, before.Value, after.Value);
                 }
 
                 changes.Remove(old);
                 changes.Remove(@new);
-                if (fields.Count == 0) continue; // replaced by an identical row: nothing happened
+                if (writer.Fields.Count == 0 && writer.Masked.Count == 0 && writer.Rows.Count == 0)
+                    continue; // replaced by an identical row: nothing happened
 
                 @new.Operation = AuditOperation.Modified;
-                @new.Fields = fields;
+                @new.Take(writer);
                 @new.ReplacedEntry = old.Entry;
                 @new.ReplacedKey = old.Key;
                 changes.Add(@new);
             }
-        }
-
-        /// <summary>Adds a field change, expanding dictionaries per key and skipping equal or all-null values.</summary>
-        internal static void Put(IDictionary<string, AuditFieldChange> fields, string name, object old, object @new)
-        {
-            if (old is IDictionary || @new is IDictionary)
-            {
-                var before = old as IDictionary;
-                var after = @new as IDictionary;
-                var keys = new HashSet<string>(StringComparer.Ordinal);
-                if (before != null) foreach (var k in before.Keys) keys.Add(Convert.ToString(k, CultureInfo.InvariantCulture));
-                if (after != null) foreach (var k in after.Keys) keys.Add(Convert.ToString(k, CultureInfo.InvariantCulture));
-                foreach (var key in keys.OrderBy(k => k, StringComparer.Ordinal))
-                    Put(fields, name + "." + key, Lookup(before, key), Lookup(after, key));
-                return;
-            }
-
-            if (old == null && @new == null) return;
-            if (old != null && @new != null && ValuesEqual(old, @new)) return;
-            fields[name] = new AuditFieldChange(old, @new);
-        }
-
-        static object Lookup(IDictionary dictionary, string key)
-        {
-            if (dictionary == null) return null;
-            foreach (DictionaryEntry e in dictionary)
-                if (Convert.ToString(e.Key, CultureInfo.InvariantCulture) == key)
-                    return e.Value;
-            return null;
-        }
-
-        static bool ValuesEqual(object a, object b)
-        {
-            if (Equals(a, b)) return true;
-            if (a is string || b is string) return false;
-            if (a is IEnumerable ea && b is IEnumerable eb)
-                return ea.Cast<object>().SequenceEqual(eb.Cast<object>());
-            return false;
         }
 
         static object Snapshot(IProperty property, object value) =>
@@ -624,21 +660,48 @@ namespace SW.EfCoreExtensions
             }
         }
 
-        async Task FillRootKeysAsync(CancellationToken ct)
+        /// <summary>The business key, title, scope and links of every changed root, read once per type when it isn't tracked.</summary>
+        async Task DescribeRootsAsync(CancellationToken ct)
         {
-            var missing = changeSets.Where(s => s.RootEntry == null && s.RootConfiguration.KeyProperty != null && s.RootId != null);
+            foreach (var set in changeSets.Where(s => s.RootEntry != null))
+            {
+                var removed = set.RootEntry.State == EntityState.Deleted;
+                Describe(set, p => removed ? set.RootEntry.Property(p).OriginalValue : set.RootEntry.Property(p).CurrentValue,
+                    p => set.RootEntry.State == EntityState.Modified ? set.RootEntry.Property(p).OriginalValue : null);
+            }
+
+            var missing = changeSets.Where(s => s.RootEntry == null && s.RootId != null && s.RootConfiguration.DescribingProperties.Any());
             foreach (var group in missing.GroupBy(s => s.RootConfiguration))
             {
                 var type = model.Model.FindEntityType(group.Key.Entity.ClrType);
                 var pk = type.FindPrimaryKey().Properties;
                 if (pk.Count != 1) continue;
-                var keyProperty = type.FindProperty(group.Key.KeyProperty);
-                var rows = await LookupAsync(type, pk[0], group.Select(s => s.RootId).Distinct().ToList(),
-                    new List<IProperty> { pk[0], keyProperty }, ct);
+                var columns = group.Key.DescribingProperties.Select(type.FindProperty).Prepend(pk[0]).Distinct().ToList();
+                var rows = await LookupAsync(type, pk[0], group.Select(s => s.RootId).Distinct().ToList(), columns, ct);
                 foreach (var set in group)
                     if (rows.TryGetValue(KeyString(set.RootId), out var row))
-                        set.RootKey = row[keyProperty];
+                        Describe(set, p => row[type.FindProperty(p)], _ => null);
             }
+        }
+
+        static void Describe(AuditChangeSet set, Func<string, object> value, Func<string, object> before)
+        {
+            var root = set.RootConfiguration;
+            if (root.KeyProperty != null) set.RootKey = value(root.KeyProperty);
+            if (root.TitleProperty != null) set.RootTitle = value(root.TitleProperty);
+            if (root.Scope.Count > 0)
+                set.Scope = root.Scope.ToDictionary(p => p.Name, p => value(p.Property), StringComparer.Ordinal);
+            set.Links = root.Links
+                .SelectMany(l => Each(value(l.Property)).Concat(Each(before(l.Property))).Select(key => new AuditLink(l.Type, key)))
+                .DistinctBy(l => (l.Type, KeyString(l.Key))).ToList();
+
+            static IEnumerable<object> Each(object key) => key switch
+            {
+                null => Array.Empty<object>(),
+                string => new[] { key },
+                IEnumerable keys => keys.Cast<object>().Where(k => k != null),
+                _ => new[] { key },
+            };
         }
 
         // ---------------------------------------------------------------- SQL
@@ -822,28 +885,18 @@ namespace SW.EfCoreExtensions
 
         sealed class OwnedFields
         {
-            public Dictionary<string, AuditFieldChange> Fields { get; } = new(StringComparer.Ordinal);
+            readonly Dictionary<string, List<(string Path, string Name, object Old, object New)>> byPrefix = new(StringComparer.Ordinal);
+
             public Dictionary<string, List<EntityEntry>> Groups { get; } = new(StringComparer.Ordinal);
-            readonly Dictionary<string, List<string>> byPrefix = new(StringComparer.Ordinal);
 
-            public IEnumerable<string> FieldsOf(string prefix) =>
-                byPrefix.TryGetValue(prefix, out var names) ? names : Enumerable.Empty<string>();
+            public IEnumerable<(string Path, string Name, object Old, object New)> Values => byPrefix.Values.SelectMany(v => v);
 
-            public void ClearPrefix(string prefix) => byPrefix.Remove(prefix);
+            public void Clear(string prefix) => byPrefix.Remove(prefix);
 
-            public void Add(string prefix, string name, AuditFieldChange change)
+            public void Add(string prefix, string path, string name, object old, object @new)
             {
-                if (change.Old is IDictionary || change.New is IDictionary)
-                {
-                    var expanded = new Dictionary<string, AuditFieldChange>(StringComparer.Ordinal);
-                    Put(expanded, name, change.Old, change.New);
-                    foreach (var (n, c) in expanded) Add(prefix, n, c);
-                    return;
-                }
-                if (change.Old == null && change.New == null) return;
-                Fields[name] = change;
-                if (!byPrefix.TryGetValue(prefix, out var names)) byPrefix[prefix] = names = new List<string>();
-                names.Add(name);
+                if (!byPrefix.TryGetValue(prefix, out var values)) byPrefix[prefix] = values = new();
+                values.Add((path, name, old, @new));
             }
         }
 
@@ -903,8 +956,9 @@ namespace SW.EfCoreExtensions
 
         sealed class RawChange
         {
-            public RawChange(ResolvedEntity entity, EntityEntry entry, AuditOperation operation)
+            public RawChange(ResolvedEntity entity, EntityEntry entry, AuditOperation operation, AuditModel configuration)
             {
+                Writer = new AuditFieldWriter(entity.Configuration, configuration);
                 Entity = entity;
                 Entry = entry;
                 Operation = operation;
@@ -913,18 +967,24 @@ namespace SW.EfCoreExtensions
             public ResolvedEntity Entity { get; }
             public EntityEntry Entry { get; }
             public AuditOperation Operation { get; }
-            public Dictionary<string, AuditFieldChange> Fields { get; } = new(StringComparer.Ordinal);
+            public AuditFieldWriter Writer { get; }
 
-            /// <summary>Every audited value (current, or original for a removal), for match folding and detaching.</summary>
-            public Dictionary<string, object> Snapshot { get; } = new(StringComparer.Ordinal);
+            /// <summary>Every audited value (current, or original for a removal) by audit name, for match folding.</summary>
+            public Dictionary<string, (string Path, object Value)> Snapshot { get; } = new(StringComparer.Ordinal);
 
             public List<(string Field, string Property)> TemporaryFields { get; } = new();
             public string Label { get; set; }
             public string MatchKey { get; set; }
 
+            public void Write(string path, string name, object old, object @new)
+            {
+                Snapshot[name] = (path, Operation == AuditOperation.Removed ? old : @new);
+                Writer.Write(path, name, old, @new);
+            }
+
             public AuditChange ToChange(AuditOperation operation, List<(AuditChange, string, EntityEntry, string)> temporary, AuditCapture capture)
             {
-                var change = New(operation, new Dictionary<string, AuditFieldChange>(Fields, StringComparer.Ordinal), capture);
+                var change = New(operation, Writer, capture);
                 foreach (var (field, property) in TemporaryFields)
                     temporary.Add((change, field, Entry, property));
                 return change;
@@ -933,33 +993,33 @@ namespace SW.EfCoreExtensions
             /// <summary>The whole row, as it left one root (its original values) or joined another (its current ones).</summary>
             public AuditChange Detached(AuditOperation operation, AuditCapture capture)
             {
-                var fields = new Dictionary<string, AuditFieldChange>(StringComparer.Ordinal);
+                var writer = new AuditFieldWriter(Entity.Configuration, capture.model.Configuration);
                 foreach (var property in Entry.Metadata.GetProperties())
                 {
                     if (!Entity.IsAudited(property, capture.model.Configuration)) continue;
                     var value = Entry.Property(property.Name);
                     var name = Entity.Configuration.FieldName(property.Name);
-                    if (operation == AuditOperation.Removed) Put(fields, name, value.OriginalValue, null);
-                    else Put(fields, name, null, Snapshot(property, value.CurrentValue));
+                    if (operation == AuditOperation.Removed) writer.Write(property.Name, name, value.OriginalValue, null);
+                    else writer.Write(property.Name, name, null, Snapshot(property, value.CurrentValue));
                 }
-                var change = New(operation, fields, capture);
+                var change = New(operation, writer, capture);
                 if (operation == AuditOperation.Removed)
                     change.Key = KeyOf(Entry, original: true);
                 return change;
             }
 
-            AuditChange New(AuditOperation operation, Dictionary<string, AuditFieldChange> fields, AuditCapture capture)
+            AuditChange New(AuditOperation operation, AuditFieldWriter writer, AuditCapture capture)
             {
                 var change = new AuditChange
                 {
                     Entity = Entity.Configuration.Name,
                     Label = Label,
                     Operation = operation,
-                    Fields = fields,
                     Entry = Entry,
                     Order = Entity.Configuration.Order,
-                    Match = MatchKey == null ? null : new MatchInfo(MatchKey, Snapshot),
+                    Match = MatchKey == null ? null : new MatchInfo(MatchKey, Snapshot, Entity.Configuration, capture.model.Configuration),
                 };
+                change.Take(writer);
                 if (!HasTemporaryKey(Entry) || operation == AuditOperation.Removed)
                     change.Key = KeyOf(Entry, operation == AuditOperation.Removed || Entry.State == EntityState.Deleted);
                 return change;
@@ -967,5 +1027,6 @@ namespace SW.EfCoreExtensions
         }
     }
 
-    internal sealed record MatchInfo(string Key, IReadOnlyDictionary<string, object> Snapshot);
+    internal sealed record MatchInfo(string Key, IReadOnlyDictionary<string, (string Path, object Value)> Snapshot,
+        AuditEntityConfiguration Entity, AuditModel Model);
 }
