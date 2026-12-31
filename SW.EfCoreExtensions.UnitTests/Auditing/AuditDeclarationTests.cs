@@ -13,6 +13,9 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
 {
     public class PriceList
     {
+        public DateTime? ValidFrom { get; set; }
+        public DateTime? CallAt { get; set; }
+        public DateOnly? Reviewed { get; set; }
         public int Id { get; set; }
         public string Code { get; set; }
         public string Title { get; set; }
@@ -79,6 +82,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                 .Reference(p => p.OwnerCode, "customer")
                 .StaffOnly(p => p.Note)
                 .Derived(p => p.Fee)
+                .Kind("date", p => p.ValidFrom).Kind("localdatetime", p => p.CallAt)
                 .Json(p => p.Options.Prices, "price", r => new { r.Zone, r.Weight }, r => $"{r.Zone} · {r.Weight}", limit: 3)
                 .Secret("Options.Prices[].Token")
                 .Json(p => p.LayoutJson, depth: 2);
@@ -313,6 +317,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                          "pricelist\tpricelist\tpassword\tsecret?",
                          "pricelist\tpricelist\tbody\tsummary?",
                          "pricelist\tpricelist\tfee\tnumber\tcurrency=feeCurrency derived",
+                         "pricelist\tpricelist\tvalidFrom\tdate?", "pricelist\tpricelist\tcallAt\tlocaldatetime?", "pricelist\tpricelist\treviewed\tdate?",
                          "pricelist\tpricelist\townerCode\tstring?\treference=customer",
                          "pricelist\tpricelist\tnote\tstring?\tstaffOnly",
                          "pricelist\tpricelist\toptions.footer.lines\tinteger?",

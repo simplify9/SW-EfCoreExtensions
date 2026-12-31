@@ -340,6 +340,16 @@ namespace SW.EfCoreExtensions
         public AuditEntityBuilder<T> Derived(Expression<Func<T, object>> properties) =>
             Derived(MemberNames.Of(properties).ToArray());
 
+        /// <summary>
+        /// Says what a value is where its type doesn't: <c>"date"</c> for a day kept in a <see cref="DateTime"/>,
+        /// <c>"localdatetime"</c> for a time as somebody's clock showed it, which must not be converted.
+        /// </summary>
+        public AuditEntityBuilder<T> Kind(string kind, Expression<Func<T, object>> properties)
+        {
+            foreach (var property in MemberNames.Of(properties)) entity.Rule(property).Kind = kind;
+            return this;
+        }
+
         AuditRootConfiguration OnRoot(string method) =>
             entity.Root ?? throw new InvalidOperationException($"{method} is for roots; {typeof(T).Name} is not one.");
     }
@@ -412,6 +422,7 @@ namespace SW.EfCoreExtensions
         public AuditRowsRule Rows { get; set; }
         public string CurrencyPath { get; set; }
         public string Reference { get; set; }
+        public string Kind { get; set; }
         public bool StaffOnly { get; set; }
         public bool Derived { get; set; }
     }
