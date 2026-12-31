@@ -439,20 +439,26 @@ namespace SW.EfCoreExtensions
         public IReadOnlyList<AuditRootPath> Paths { get; init; }
 
         /// <summary>
-        /// Whether a property is written as a field. Never: keys, the foreign keys that lead to a root
-        /// (they say where the row belongs, which the change set already says), shadow foreign keys,
+        /// Whether a property is written as a field. Never: keys, the foreign key that leads to the only root
+        /// (it says where the row belongs, which the change set already says), shadow foreign keys,
         /// discriminators, store-generated concurrency tokens, the root's version, ignored properties.
         /// </summary>
         public bool IsAudited(IProperty property, AuditModel configuration) =>
             audited.GetOrAdd(property, p =>
-                !(p.IsPrimaryKey()
-                  || p.IsShadowProperty() && p.IsForeignKey()
-                  || Paths.Any(path => path.ForeignKeys.Count > 0 && path.ForeignKeys[0].Properties.Contains(p))
+                !(!SaysWhoOwns(p) && (p.IsPrimaryKey() || p.IsShadowProperty() && p.IsForeignKey())
+                  || Paths.All(path => path.ForeignKeys.Count > 0 && path.ForeignKeys[0].Properties.Contains(p))
                   || ((IEntityType)p.DeclaringType).FindDiscriminatorProperty() == p
                   || p.IsConcurrencyToken && p.ValueGenerated == ValueGenerated.OnAddOrUpdate
                   || Configuration.Root?.VersionProperty == p.Name
                   || configuration.IgnoredPropertyNames.Contains(p.Name)
                   || Configuration.Ignored.Contains(p.Name)));
+
+        /// <summary>In an owned list the owner's key is part of the row's own. Another root's history has to name the owner.</summary>
+        bool SaysWhoOwns(IProperty property) => EntityType.FindOwnership() is { IsUnique: false } ownership && ownership.Properties.Contains(property);
+
+        /// <summary>The fields that only say which root a row belongs to: left out of that root's change sets, and kept in the others'.</summary>
+        public IEnumerable<string> FieldsLeadingTo(AuditRootPath path) =>
+            path.ForeignKeys.Count == 0 ? Array.Empty<string>() : path.ForeignKeys[0].Properties.Select(p => Configuration.FieldName(p.Name));
     }
 
     internal sealed class ResolvedAuditModel
@@ -478,21 +484,26 @@ namespace SW.EfCoreExtensions
 
             foreach (var entity in configuration.Entities)
             {
-                var type = Find(entity.ClrType);
-                var paths = entity.Root != null
-                    ? new[] { new AuditRootPath(entity.Root, type, Array.Empty<IForeignKey>()) }
-                    : FindPaths(type, roots);
-                if (paths.Count == 0)
+                if (entity.Root != null)
+                {
+                    var type = Find(entity.ClrType);
+                    Add(type, new[] { new AuditRootPath(entity.Root, type, Array.Empty<IForeignKey>()) });
+                    continue;
+                }
+
+                // An owned class is an entity type of its own in every place that owns it; the audited ones are those under a root.
+                var types = Model.FindEntityTypes(entity.ClrType).ToList();
+                if (types.Count == 0) Find(entity.ClrType);
+                foreach (var type in types)
+                    if (FindPaths(type, roots) is { Count: > 0 } paths)
+                        Add(type, paths);
+                if (!types.Any(byEntityType.ContainsKey))
                     throw new InvalidOperationException(
                         $"{entity.ClrType.Name} is audited but no foreign key leads from it to a root " +
                         $"({string.Join(", ", roots.Keys.Select(r => r.ClrType.Name))}).");
 
-                byEntityType[type] = new ResolvedEntity
-                {
-                    Configuration = entity,
-                    EntityType = type,
-                    Paths = paths,
-                };
+                void Add(IEntityType type, IReadOnlyList<AuditRootPath> paths) =>
+                    byEntityType[type] = new ResolvedEntity { Configuration = entity, EntityType = type, Paths = paths };
             }
         }
 
@@ -537,7 +548,7 @@ namespace SW.EfCoreExtensions
             {
                 var next = new List<(IEntityType, List<IForeignKey>)>();
                 foreach (var (type, path) in frontier)
-                    foreach (var fk in type.GetForeignKeys().Where(fk => !fk.IsOwnership))
+                    foreach (var fk in type.GetForeignKeys())
                     {
                         var principal = fk.PrincipalEntityType;
                         var extended = new List<IForeignKey>(path) { fk };
