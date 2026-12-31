@@ -191,6 +191,7 @@ namespace SW.EfCoreExtensions
         /// </summary>
         public IReadOnlyList<AuditChangeSet> Complete()
         {
+            using var detected = new DetectedOnce(context.ChangeTracker);
             foreach (var set in changeSets)
             {
                 if (set.RootEntry != null)
@@ -245,6 +246,7 @@ namespace SW.EfCoreExtensions
         async Task RunAsync(ChangeTracker tracker, CancellationToken ct)
         {
             tracker.DetectChanges();
+            using var detected = new DetectedOnce(tracker);
             var entries = tracker.Entries().ToList();
             index = new TrackedIndex(entries);
 
@@ -1031,6 +1033,25 @@ namespace SW.EfCoreExtensions
         static bool IsNumber(object value) => value is byte or sbyte or short or ushort or int or uint or long or ulong or decimal;
 
         // ---------------------------------------------------------------- helpers
+
+        /// <summary>
+        /// Reading what a row owns or points at makes EF look for changes again, through everything that hangs on its
+        /// parent: with a thousand children, a million looks. The capture has looked once and changes nothing itself.
+        /// </summary>
+        readonly struct DetectedOnce : IDisposable
+        {
+            readonly ChangeTracker tracker;
+            readonly bool before;
+
+            public DetectedOnce(ChangeTracker tracker)
+            {
+                this.tracker = tracker;
+                before = tracker.AutoDetectChangesEnabled;
+                tracker.AutoDetectChangesEnabled = false;
+            }
+
+            public void Dispose() => tracker.AutoDetectChangesEnabled = before;
+        }
 
         sealed class TrackedIndex
         {
