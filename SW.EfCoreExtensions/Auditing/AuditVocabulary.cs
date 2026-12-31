@@ -43,8 +43,9 @@ namespace SW.EfCoreExtensions
                 {
                     var root = path.Root.Name;
                     var leading = entity.FieldsLeadingTo(path).ToList();
-                    foreach (var (field, line) in listing.Fields.Where(f => !leading.Contains(f.Key)))
-                        lines.Add(line with { Root = root, Entity = entity.Name, Field = field });
+                    foreach (var name in entity.Names)
+                        foreach (var (field, line) in listing.Fields.Where(f => !leading.Contains(f.Key)))
+                            lines.Add(line with { Root = root, Entity = name, Field = field });
                     foreach (var (name, row) in listing.Rows)
                         foreach (var (field, line) in row.Fields)
                             lines.Add(line with { Root = root, Entity = name, Field = field });

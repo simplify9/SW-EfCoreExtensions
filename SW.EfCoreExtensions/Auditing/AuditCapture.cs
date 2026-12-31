@@ -114,7 +114,7 @@ namespace SW.EfCoreExtensions
         /// <summary>A handler that names its own fields can't write a secret by mistake either.</summary>
         void Mask(AuditChange change)
         {
-            var entity = model.Entities.FirstOrDefault(e => e.Name == change.Entity)?.Configuration;
+            var entity = model.Entities.FirstOrDefault(e => e.Names.Contains(change.Entity))?.Configuration;
             if (entity == null) return;
             var secret = entity.Rules.Where(r => r.Value.Secret).Select(r => entity.FieldName(r.Key)).ToHashSet(StringComparer.Ordinal);
             var own = entity.Rules.Where(r => r.Value.SecretKey != null).Select(r => (In: entity.FieldName(r.Key) + ".", r.Value.SecretKey)).ToList();
@@ -413,7 +413,7 @@ namespace SW.EfCoreExtensions
             foreach (var entity in model.Entities)
             {
                 if (!entity.Configuration.MemberOf.TryGetValue(set.RootConfiguration.Entity.ClrType, out var limit)) continue;
-                var members = changes.Where(c => c.Entity == entity.Name).ToList();
+                var members = changes.Where(c => entity.Names.Contains(c.Entity)).ToList();
                 if (members.Count <= limit) continue;
 
                 var own = changes.FirstOrDefault(c => c.Entity == set.Root);
@@ -424,7 +424,7 @@ namespace SW.EfCoreExtensions
                 }
                 ((Dictionary<string, AuditFieldChange>)own.Fields)[entity.Name + "Count"] = new AuditFieldChange(null, new AuditRowCounts(
                     members.Count(c => c.Operation == AuditOperation.Added), 0, members.Count(c => c.Operation == AuditOperation.Removed)));
-                changes.RemoveAll(c => c.Entity == entity.Name);
+                changes.RemoveAll(c => entity.Names.Contains(c.Entity));
             }
         }
 
@@ -1131,7 +1131,7 @@ namespace SW.EfCoreExtensions
             {
                 var change = new AuditChange
                 {
-                    Entity = Entity.Name,
+                    Entity = Entity.NameOf(Entry.Entity),
                     Label = Label,
                     LabelIsTemporary = operation != AuditOperation.Removed
                                        && capture.LabelIsTemporary(Entry),

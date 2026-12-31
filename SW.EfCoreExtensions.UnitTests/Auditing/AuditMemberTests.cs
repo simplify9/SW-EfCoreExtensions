@@ -65,7 +65,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             a.Root<Client>("client");
             a.Root<Job>("job");
             a.Root<Bill>("bill");
-            a.Entity<Fee>("fee").MemberOf<Bill>(limit: 3).Otherwise<Client>();
+            a.Entity<Fee>("fee").Label(f => f.ClientId).MemberOf<Bill>(limit: 3).Otherwise<Client>().NamedWhen(f => f.Amount < 0, "refund");
             a.Entity<Waiver>("waiver").Within<Job>().Within<Client>().Otherwise<Client>();
             a.Entity<Settlement>("settlement").With(x => new { x.Receipt.Reference });
         });
@@ -190,6 +190,26 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                 "job J2: Added fee 2 [amount >6.0, billId >1, clientId >ACME]",
             }, await Edit(async db => (await Alone(db)).JobId = "J2"));
             CollectionAssert.AreEqual(new[] { "job J2: Modified waiver 2 [why gift>mistake]" }, await Edit(async db => (await Alone(db)).Waiver.Why = "mistake"));
+        }
+
+        [TestMethod]
+        public async Task A_row_is_called_by_what_it_is()
+        {
+            var sets = await Edit(async db =>
+            {
+                (await OfJob(db)).Amount = 9;
+                db.Add(new Fee { ClientId = "ACME", JobId = "J1", BillId = 1, Amount = -1 });
+            });
+            CollectionAssert.AreEqual(new[]
+            {
+                "bill 1: Added refund 3 [amount >-1, clientId >ACME, jobId >J1]",
+                "job J1: Modified fee 1 [amount 10.0>9]; Added refund 3 [amount >-1, billId >1, clientId >ACME]",
+            }, sets);
+
+            await using var db = Db();
+            Assert.IsTrue(BillingDbContext.Audit.Describe(db.Model).Any(l => l is { Root: "job", Entity: "refund", Field: "amount" }));
+            Assert.AreEqual(typeof(Fee), BillingDbContext.Audit.Find("refund").ClrType);
+            Assert.ThrowsException<InvalidOperationException>(() => AuditModel.Configure(a => a.Root<Bill>("bill").NamedWhen(_ => true, "other")));
         }
 
         [TestMethod]
