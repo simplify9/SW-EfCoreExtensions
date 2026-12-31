@@ -31,6 +31,14 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         public int Discount { get; set; }
     }
 
+    /// <summary>A row whose key is the two roots it joins.</summary>
+    public class Favourite
+    {
+        public string BuyerId { get; set; }
+        public string TariffId { get; set; }
+        public int Rank { get; set; }
+    }
+
     public class BuyerForm
     {
         public string Title { get; set; }
@@ -50,12 +58,19 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             a.Root<Buyer>("buyer", title: b => b.Name);
             a.Root<Tariff>("tariff");
             a.Entity<Agreement>("agreement").Label(x => x.Service).MatchBy(x => x.Service);
+            a.Entity<Favourite>("favourite");
             a.Entity<FormField>("field").Label(f => f.Name).MatchBy(f => f.Name).NamedIn("OldForm.Fields", "oldField");
         });
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<Tariff>();
+            modelBuilder.Entity<Favourite>(f =>
+            {
+                f.HasKey(x => new { x.BuyerId, x.TariffId });
+                f.HasOne<Buyer>().WithMany().HasForeignKey(x => x.BuyerId);
+                f.HasOne<Tariff>().WithMany().HasForeignKey(x => x.TariffId);
+            });
             modelBuilder.Entity<Buyer>(b =>
             {
                 b.OwnsMany(x => x.Agreements, agreement =>
@@ -159,6 +174,17 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             Assert.ThrowsException<InvalidOperationException>(() => AuditModel.Configure(a => a.Root<Buyer>("buyer").Within<Tariff>()));
             var gone = await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => db.ChangeTracker.CaptureChangeSetsAsync(Model(a => a.Within<FormField>())));
             StringAssert.Contains(gone.Message, "(FormField)");
+        }
+
+        [TestMethod]
+        public async Task A_row_that_joins_two_roots_names_the_other_one_in_the_history_of_each()
+        {
+            await using var db = Db();
+            db.Add(new Favourite { BuyerId = "ACME", TariffId = "T2", Rank = 1 });
+            var sets = (await db.ChangeTracker.CaptureChangeSetsAsync(OwnedListDbContext.Audit)).Complete().OrderBy(x => x.Root).ToList();
+
+            CollectionAssert.AreEqual(new[] { "buyer ACME: Added favourite  [rank >1, tariffId >T2]", "tariff T2: Added favourite  [buyerId >ACME, rank >1]" },
+                sets.Select(Say).ToArray());
         }
 
         [TestMethod]

@@ -504,8 +504,13 @@ namespace SW.EfCoreExtensions
                   || configuration.IgnoredPropertyNames.Contains(p.Name)
                   || Configuration.Ignored.Contains(p.Name)));
 
-        /// <summary>In an owned list the owner's key is part of the row's own. Another root's history has to name the owner.</summary>
-        bool SaysWhoOwns(IProperty property) => EntityType.FindOwnership() is { IsUnique: false } ownership && ownership.Properties.Contains(property);
+        /// <summary>
+        /// A part of the primary key that names one of several roots: the owner's key in an owned list's row, both keys of a row
+        /// that joins two. The other root's history has to say which it is.
+        /// </summary>
+        bool SaysWhoOwns(IProperty property) =>
+            EntityType.FindOwnership() is { IsUnique: false } ownership && ownership.Properties.Contains(property)
+            || Paths.Count > 1 && Paths.Any(path => path.ForeignKeys.Count > 0 && path.ForeignKeys[0].Properties.Contains(property));
 
         /// <summary>The fields that only say which root a row belongs to: left out of that root's change sets, and kept in the others'.</summary>
         public IEnumerable<string> FieldsLeadingTo(AuditRootPath path) =>
