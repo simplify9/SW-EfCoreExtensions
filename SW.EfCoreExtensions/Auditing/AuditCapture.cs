@@ -436,7 +436,7 @@ namespace SW.EfCoreExtensions
 
             raw.Label = Join(entity.Configuration.LabelProperties, entry, operation == AuditOperation.Removed);
             if (entity.Configuration.MatchProperties != null)
-                raw.MatchKey = Join(entity.Configuration.MatchProperties, entry, operation == AuditOperation.Removed) ?? "";
+                raw.MatchKey = Join(MatchProperties(entity), entry, operation == AuditOperation.Removed) ?? "";
             return raw;
         }
 
@@ -526,21 +526,25 @@ namespace SW.EfCoreExtensions
             {
                 var removed = group.Where(c => c.Operation == AuditOperation.Removed).ToList();
                 var added = group.Where(c => c.Operation == AuditOperation.Added).ToList();
+                if (removed.Count + added.Count > 2)
+                {
+                    // Several rows share the key: those that came back exactly as they were are no change, and the rest may be one pair.
+                    foreach (var gone in removed.ToList())
+                    {
+                        if (added.FirstOrDefault(a => NoDifference(Compare(gone.Match, a.Match))) is not { } back) continue;
+                        removed.Remove(gone);
+                        added.Remove(back);
+                        changes.Remove(gone);
+                        changes.Remove(back);
+                    }
+                }
                 if (removed.Count != 1 || added.Count != 1) continue;
 
                 var (old, @new) = (removed[0], added[0]);
-                var writer = new AuditFieldWriter(old.Match.Entity, old.Match.Model);
-                foreach (var name in old.Match.Snapshot.Keys.Union(@new.Match.Snapshot.Keys))
-                {
-                    var had = old.Match.Snapshot.TryGetValue(name, out var before);
-                    @new.Match.Snapshot.TryGetValue(name, out var after);
-                    writer.Write(had ? before.Path : after.Path, name, before.Value, after.Value);
-                }
-
+                var writer = Compare(old.Match, @new.Match);
                 changes.Remove(old);
                 changes.Remove(@new);
-                if (writer.Fields.Count == 0 && writer.Masked.Count == 0 && writer.Rows.Count == 0)
-                    continue; // replaced by an identical row: nothing happened
+                if (NoDifference(writer)) continue; // replaced by an identical row: nothing happened
 
                 @new.Operation = AuditOperation.Modified;
                 @new.Take(writer);
@@ -548,6 +552,29 @@ namespace SW.EfCoreExtensions
                 @new.ReplacedKey = old.Key;
                 changes.Add(@new);
             }
+        }
+
+        static AuditFieldWriter Compare(MatchInfo old, MatchInfo @new)
+        {
+            var writer = new AuditFieldWriter(old.Entity, old.Model);
+            foreach (var name in old.Snapshot.Keys.Union(@new.Snapshot.Keys))
+            {
+                var had = old.Snapshot.TryGetValue(name, out var before);
+                @new.Snapshot.TryGetValue(name, out var after);
+                writer.Write(had ? before.Path : after.Path, name, before.Value, after.Value);
+            }
+            return writer;
+        }
+
+        static bool NoDifference(AuditFieldWriter writer) => writer.Fields.Count == 0 && writer.Masked.Count == 0 && writer.Rows.Count == 0;
+
+        /// <summary>With the owner's key for a row of an owned list: in another root's history the rows of several owners meet.</summary>
+        static IReadOnlyList<string> MatchProperties(ResolvedEntity entity)
+        {
+            var properties = entity.Configuration.MatchProperties;
+            return entity.EntityType.FindOwnership() is { IsUnique: false } ownership && !entity.EntityType.IsMappedToJson()
+                ? ownership.Properties.Select(p => p.Name).Concat(properties).ToList()
+                : properties;
         }
 
         static object Snapshot(IProperty property, object value) =>
