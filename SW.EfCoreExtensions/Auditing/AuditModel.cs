@@ -46,10 +46,12 @@ namespace SW.EfCoreExtensions
         public string RootName(Type clrType) =>
             Entities.FirstOrDefault(e => e.Root != null && e.ClrType.IsAssignableFrom(clrType))?.Name;
 
-        /// <summary>What a root is, by its audit name: for finding the records that a history refers to. Null when there is none.</summary>
-        public AuditRootType FindRoot(string name) =>
-            Entities.FirstOrDefault(e => e.Root != null && e.Name == name) is { } entity
-                ? new AuditRootType(name, entity.ClrType, entity.Root.KeyProperty, entity.Root.TitleProperty)
+        /// <summary>What an entity is, by its audit name: for finding the records that a history refers to. Null when there is none.</summary>
+        public AuditEntityType Find(string name) =>
+            Entities.FirstOrDefault(e => e.Name == name) is { } entity
+                ? new AuditEntityType(name, entity.ClrType,
+                    entity.Root != null ? entity.Root.KeyProperty : entity.LabelProperties.Count == 1 ? entity.LabelProperties[0] : null,
+                    entity.Root?.TitleProperty)
                 : null;
 
         AuditModel() { }
@@ -75,8 +77,11 @@ namespace SW.EfCoreExtensions
         public IReadOnlyList<AuditVocabularyEntry> Describe(IModel model) => AuditVocabulary.Describe(Resolve(model));
     }
 
-    /// <summary>A root of an <see cref="AuditModel"/>: its class, and the properties that hold its key and title, when declared.</summary>
-    public sealed record AuditRootType(string Name, Type ClrType, string KeyProperty, string TitleProperty);
+    /// <summary>
+    /// An entity of an <see cref="AuditModel"/>: its class, and the properties people know it by, when declared: a
+    /// root's key and title, or a child's label when that is one property.
+    /// </summary>
+    public sealed record AuditEntityType(string Name, Type ClrType, string KeyProperty, string TitleProperty);
 
     /// <summary>One line of <see cref="AuditModel.Describe"/>.</summary>
     public sealed record AuditVocabularyEntry(string Root, string Entity, string Field, string Kind)
