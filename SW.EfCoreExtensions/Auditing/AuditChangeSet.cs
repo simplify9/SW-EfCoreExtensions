@@ -19,10 +19,30 @@ namespace SW.EfCoreExtensions
     /// <summary>One field's value before and after. <c>Old</c> is null on an add, <c>New</c> on a removal.</summary>
     public readonly record struct AuditFieldChange(object Old, object New);
 
+    /// <summary>A large value, declared with <c>Summarize</c>: how long it was and a short hash of it.</summary>
+    public sealed record AuditValueSummary(long Bytes, string Hash);
+
+    /// <summary>More changed rows of a JSON list than are written one by one.</summary>
+    public sealed record AuditRowCounts(int Added, int Modified, int Removed);
+
+    /// <summary>Another record a change set should also be found from.</summary>
+    public sealed record AuditLink(string Type, object Key);
+
     /// <summary>One entity's change inside an <see cref="AuditChangeSet"/>.</summary>
     public sealed class AuditChange
     {
         internal AuditChange() { }
+
+        /// <summary>A change the tracker didn't see (a bulk update, raw SQL), for <see cref="AuditCaptureExtensions.RecordChangeSetsAsync"/>.</summary>
+        public AuditChange(string entity, AuditOperation operation, IReadOnlyDictionary<string, AuditFieldChange> fields,
+            IReadOnlyDictionary<string, object> key = null, string label = null)
+        {
+            Entity = entity;
+            Operation = operation;
+            Fields = fields ?? new Dictionary<string, AuditFieldChange>();
+            Key = key;
+            Label = label;
+        }
 
         /// <summary>The entity's audit name: <c>item</c>, <c>box</c>, or the root's own name.</summary>
         public string Entity { get; internal set; }
@@ -46,6 +66,24 @@ namespace SW.EfCoreExtensions
         /// (<c>consignee.city</c>), dictionaries per key (<c>extraData.someKey</c>).
         /// </summary>
         public IReadOnlyDictionary<string, AuditFieldChange> Fields { get; internal set; }
+
+        /// <summary>Fields that changed and are declared secret, by audit name. Their values are nowhere in the change.</summary>
+        public IReadOnlyList<string> Masked { get; internal set; } = Array.Empty<string>();
+
+        /// <summary>For a row of a JSON list: the change of the entity that holds the list, whose key it needs.</summary>
+        internal AuditChange Holder { get; set; }
+        internal IReadOnlyDictionary<string, object> RowKey { get; set; }
+        internal List<AuditChange> Rows { get; set; }
+        /// <summary>Its own copy of what was written: a row reaching two roots gives each a change of its own.</summary>
+        internal void Take(AuditFieldWriter writer)
+        {
+            Fields = new Dictionary<string, AuditFieldChange>(writer.Fields, StringComparer.Ordinal);
+            Masked = new List<string>(writer.Masked);
+            Rows = writer.Rows.Count == 0 ? null : writer.Rows.ConvertAll(r => new AuditChange(r.Entity, r.Operation, r.Fields, label: r.Label)
+            {
+                RowKey = r.RowKey, Masked = r.Masked,
+            });
+        }
 
         internal Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry Entry { get; set; }
         internal Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry ReplacedEntry { get; set; }
@@ -78,6 +116,15 @@ namespace SW.EfCoreExtensions
 
         /// <summary>The root's business key (e.g. a uid), when one is configured.</summary>
         public object RootKey { get; internal set; }
+
+        /// <summary>What the record is called, when a title is configured.</summary>
+        public object RootTitle { get; internal set; }
+
+        /// <summary>The values declared with <c>Scope</c>, by name. Empty when the root declares none.</summary>
+        public IReadOnlyDictionary<string, object> Scope { get; internal set; } = new Dictionary<string, object>();
+
+        /// <summary>The records declared with <c>Link</c>.</summary>
+        public IReadOnlyList<AuditLink> Links { get; internal set; } = Array.Empty<AuditLink>();
 
         /// <summary>
         /// The root's version after this change set, when the root has a version column and

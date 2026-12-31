@@ -34,6 +34,18 @@ namespace SW.EfCoreExtensions
         internal List<AuditEntityConfiguration> Entities { get; } = new();
         internal HashSet<string> IgnoredPropertyNames { get; } = new(StringComparer.Ordinal);
         internal string SoftDeleteProperty { get; set; }
+        internal Func<string, bool> SecretKey { get; set; }
+
+        /// <summary>The names of the roots, in the order they were declared.</summary>
+        public IReadOnlyList<string> Roots => Entities.Where(e => e.Root != null).Select(e => e.Name).ToList();
+
+        /// <summary>The CLR types this model audits, roots included.</summary>
+        public IReadOnlyList<Type> AuditedTypes => Entities.Select(e => e.ClrType).ToList();
+
+        /// <summary>The audit name of a root's CLR type.</summary>
+        public string RootName(Type clrType) =>
+            Entities.FirstOrDefault(e => e.Root != null && e.ClrType.IsAssignableFrom(clrType))?.Name
+            ?? throw new InvalidOperationException($"{clrType.Name} is not a root of this audit model.");
 
         AuditModel() { }
 
@@ -61,7 +73,30 @@ namespace SW.EfCoreExtensions
     /// <summary>One line of <see cref="AuditModel.Describe"/>.</summary>
     public sealed record AuditVocabularyEntry(string Root, string Entity, string Field, string Kind)
     {
-        public override string ToString() => $"{Root}\t{Entity}\t{Field}\t{Kind}";
+        /// <summary>For an amount: the field holding its currency.</summary>
+        public string Currency { get; init; }
+
+        /// <summary>For a field that points at another record: what kind of record.</summary>
+        public string Reference { get; init; }
+
+        /// <summary>Left out of a history shown outside the company.</summary>
+        public bool StaffOnly { get; init; }
+
+        /// <summary>Computed by the application from other fields, not entered.</summary>
+        public bool Derived { get; init; }
+
+        /// <summary>Tab-separated; what was declared beyond the kind comes last, only when there is any.</summary>
+        public override string ToString()
+        {
+            var more = string.Join(" ", new[]
+            {
+                Currency == null ? null : "currency=" + Currency,
+                Reference == null ? null : "reference=" + Reference,
+                StaffOnly ? "staffOnly" : null,
+                Derived ? "derived" : null,
+            }.Where(p => p != null));
+            return $"{Root}\t{Entity}\t{Field}\t{Kind}" + (more == "" ? "" : "\t" + more);
+        }
     }
 
     public sealed class AuditModelBuilder
@@ -74,15 +109,18 @@ namespace SW.EfCoreExtensions
         /// An aggregate root. <paramref name="key"/> is a business key written beside the primary key
         /// (a uid, a number). <paramref name="version"/> is a numeric column that
         /// <see cref="AuditCapture.BumpVersionsAsync"/> increases by one per change set.
+        /// <paramref name="title"/> is what people call the record: written as it was at the time, because a
+        /// list of ids can't be read.
         /// </summary>
         public AuditEntityBuilder<T> Root<T>(string name, Expression<Func<T, object>> key = null,
-            Expression<Func<T, object>> version = null) where T : class
+            Expression<Func<T, object>> version = null, Expression<Func<T, object>> title = null) where T : class
         {
             var entity = Add(typeof(T), name);
             entity.Root = new AuditRootConfiguration(entity)
             {
                 KeyProperty = key == null ? null : MemberNames.Single(key),
                 VersionProperty = version == null ? null : MemberNames.Single(version),
+                TitleProperty = title == null ? null : MemberNames.Single(title),
             };
             return new AuditEntityBuilder<T>(entity);
         }
@@ -105,6 +143,17 @@ namespace SW.EfCoreExtensions
         public AuditModelBuilder SoftDelete(string flagProperty)
         {
             model.SoftDeleteProperty = flagProperty;
+            return this;
+        }
+
+        /// <summary>
+        /// Which keys hold secrets, for every dictionary and JSON value of the model: such a value is never written,
+        /// only that it changed. Columns are declared one by one with
+        /// <see cref="AuditEntityBuilder{T}.Secret(Expression{Func{T, object}})"/>.
+        /// </summary>
+        public AuditModelBuilder SecretKeys(Func<string, bool> isSecret)
+        {
+            model.SecretKey = isSecret;
             return this;
         }
 
@@ -168,6 +217,132 @@ namespace SW.EfCoreExtensions
 
         public AuditEntityBuilder<T> FieldName(Expression<Func<T, object>> property, string auditName) =>
             FieldName(MemberNames.Single(property), auditName);
+
+        /// <summary>
+        /// Values that identify whom the record belongs to, for deciding who may read its history. The names are the
+        /// ones given here: <c>x =&gt; new { CompanyId = x.OwnerId }</c>. Roots only.
+        /// </summary>
+        public AuditEntityBuilder<T> Scope(Expression<Func<T, object>> properties)
+        {
+            OnRoot(nameof(Scope)).Scope = MemberNames.Named(properties);
+            return this;
+        }
+
+        /// <summary>
+        /// Another record the changes of this root should also be found from, named by its key. A list gives one link per
+        /// value; a key that changes gives the old and the new. Roots only.
+        /// </summary>
+        public AuditEntityBuilder<T> Link(string type, Expression<Func<T, object>> key)
+        {
+            OnRoot(nameof(Link)).Links.Add((type, MemberNames.Single(key)));
+            return this;
+        }
+
+        /// <summary>
+        /// The root is created by an import, with many children: its creation says how many of each, and children are
+        /// written one by one only when they change later. Roots only.
+        /// </summary>
+        public AuditEntityBuilder<T> CreatedByImport()
+        {
+            OnRoot(nameof(CreatedByImport)).CreatedByImport = true;
+            return this;
+        }
+
+        /// <summary>Never written, old or new: the change only names the field (<see cref="AuditChange.Masked"/>).</summary>
+        public AuditEntityBuilder<T> Secret(Expression<Func<T, object>> properties)
+        {
+            foreach (var property in MemberNames.Of(properties)) entity.Rule(property).Secret = true;
+            return this;
+        }
+
+        /// <summary>Members of owned or JSON values, by dotted CLR path.</summary>
+        public AuditEntityBuilder<T> Secret(params string[] paths)
+        {
+            foreach (var path in paths) entity.Rule(path).Secret = true;
+            return this;
+        }
+
+        /// <summary>The keys of one dictionary (or JSON value) that hold secrets.</summary>
+        public AuditEntityBuilder<T> SecretKeys(Expression<Func<T, object>> dictionary, Func<string, bool> isSecret)
+        {
+            entity.Rule(MemberNames.Single(dictionary)).SecretKey = isSecret;
+            return this;
+        }
+
+        /// <summary>
+        /// A large value, written as its size and hash (<see cref="AuditValueSummary"/>): enough to see that it changed.
+        /// </summary>
+        public AuditEntityBuilder<T> Summarize(Expression<Func<T, object>> properties)
+        {
+            foreach (var property in MemberNames.Of(properties)) entity.Rule(property).Summary = true;
+            return this;
+        }
+
+        /// <summary>
+        /// An object stored in one column (JSON through a converter, or JSON text): written member by member under dotted
+        /// names, to <paramref name="depth"/> levels, instead of as a whole.
+        /// </summary>
+        public AuditEntityBuilder<T> Json(Expression<Func<T, object>> property, int depth = 6)
+        {
+            entity.Rule(MemberNames.Single(property)).Depth = depth;
+            return this;
+        }
+
+        /// <summary>
+        /// A list of objects in one column, compared row by row: every added, changed or removed row is a change of its
+        /// own under <paramref name="name"/>. The list may sit inside a JSON value. Rows whose key isn't unique are
+        /// written as whole lists, and more than <paramref name="limit"/> changed rows as counts
+        /// (<see cref="AuditRowCounts"/>).
+        /// </summary>
+        public AuditEntityBuilder<T> Json<TRow>(Expression<Func<T, IEnumerable<TRow>>> rows, string name,
+            Func<TRow, object> keyBy, Func<TRow, string> label = null, int limit = 2000)
+        {
+            entity.Rule(MemberNames.Single(rows)).Rows = AuditRowsRule.For(name, keyBy, label, limit);
+            return this;
+        }
+
+        /// <summary>Pairs an amount with the field that holds its currency.</summary>
+        public AuditEntityBuilder<T> Money(Expression<Func<T, object>> amount, Expression<Func<T, object>> currency) =>
+            Money(MemberNames.Single(amount), MemberNames.Single(currency));
+
+        public AuditEntityBuilder<T> Money(string amountPath, string currencyPath)
+        {
+            entity.Rule(amountPath).CurrencyPath = currencyPath;
+            return this;
+        }
+
+        /// <summary>The field names another record; <paramref name="target"/> says what kind.</summary>
+        public AuditEntityBuilder<T> Reference(Expression<Func<T, object>> property, string target) =>
+            Reference(MemberNames.Single(property), target);
+
+        public AuditEntityBuilder<T> Reference(string path, string target)
+        {
+            entity.Rule(path).Reference = target;
+            return this;
+        }
+
+        /// <summary>Fields a history shown outside the company must leave out.</summary>
+        public AuditEntityBuilder<T> StaffOnly(params string[] paths)
+        {
+            foreach (var path in paths) entity.Rule(path).StaffOnly = true;
+            return this;
+        }
+
+        public AuditEntityBuilder<T> StaffOnly(Expression<Func<T, object>> properties) =>
+            StaffOnly(MemberNames.Of(properties).ToArray());
+
+        /// <summary>Fields the application computes from others (totals, flags), so a history can set them apart.</summary>
+        public AuditEntityBuilder<T> Derived(params string[] paths)
+        {
+            foreach (var path in paths) entity.Rule(path).Derived = true;
+            return this;
+        }
+
+        public AuditEntityBuilder<T> Derived(Expression<Func<T, object>> properties) =>
+            Derived(MemberNames.Of(properties).ToArray());
+
+        AuditRootConfiguration OnRoot(string method) =>
+            entity.Root ?? throw new InvalidOperationException($"{method} is for roots; {typeof(T).Name} is not one.");
     }
 
     internal sealed class AuditEntityConfiguration
@@ -187,6 +362,17 @@ namespace SW.EfCoreExtensions
         public IReadOnlyList<string> MatchProperties { get; set; }
         public HashSet<string> Ignored { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> FieldNames { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, AuditFieldRule> Rules { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The rule of a CLR path, made on first use while configuring.</summary>
+        public AuditFieldRule Rule(string clrPath) =>
+            Rules.TryGetValue(clrPath, out var rule) ? rule : Rules[clrPath] = new AuditFieldRule();
+
+        /// <summary>How many levels of an object's members are fields of their own; 0 for a value written whole.</summary>
+        public int DepthOf(string clrPath) =>
+            Rules.TryGetValue(clrPath, out var rule) && rule.Depth is { } depth ? depth
+            : Rules.Keys.Any(p => p.StartsWith(clrPath + ".", StringComparison.Ordinal)) ? 6
+            : 0;
 
         public string FieldName(string clrPath)
         {
@@ -206,6 +392,29 @@ namespace SW.EfCoreExtensions
         public string Name => Entity.Name;
         public string KeyProperty { get; init; }
         public string VersionProperty { get; init; }
+        public string TitleProperty { get; init; }
+        public IReadOnlyList<(string Name, string Property)> Scope { get; set; } = Array.Empty<(string, string)>();
+        public List<(string Type, string Property)> Links { get; } = new();
+        public bool CreatedByImport { get; set; }
+
+        /// <summary>What a change set says about its root beside the primary key.</summary>
+        public IEnumerable<string> DescribingProperties =>
+            new[] { KeyProperty, TitleProperty }.Where(p => p != null)
+                .Concat(Scope.Select(s => s.Property)).Concat(Links.Select(l => l.Property)).Distinct();
+    }
+
+    /// <summary>How one field is written. Which of these a field has is declared; none is guessed.</summary>
+    internal sealed class AuditFieldRule
+    {
+        public bool Secret { get; set; }
+        public Func<string, bool> SecretKey { get; set; }
+        public bool Summary { get; set; }
+        public int? Depth { get; set; }
+        public AuditRowsRule Rows { get; set; }
+        public string CurrencyPath { get; set; }
+        public string Reference { get; set; }
+        public bool StaffOnly { get; set; }
+        public bool Derived { get; set; }
     }
 
     /// <summary>A way from an audited entity to one of its roots: the foreign keys to follow, in order.</summary>
@@ -292,8 +501,9 @@ namespace SW.EfCoreExtensions
 
         static void Validate(IEntityType type, AuditRootConfiguration root)
         {
-            if (root.KeyProperty != null && type.FindProperty(root.KeyProperty) == null)
-                throw new InvalidOperationException($"{type.ClrType.Name} has no property {root.KeyProperty}.");
+            foreach (var property in root.DescribingProperties)
+                if (type.FindProperty(property) == null)
+                    throw new InvalidOperationException($"{type.ClrType.Name} has no property {property}.");
             if (root.VersionProperty != null)
             {
                 var version = type.FindProperty(root.VersionProperty)
@@ -367,11 +577,20 @@ namespace SW.EfCoreExtensions
             return body switch
             {
                 MemberExpression member => new[] { Path(member) },
-                NewExpression created => created.Arguments.Select(a => a is MemberExpression m
+                NewExpression created => created.Arguments.Select(a => (a is UnaryExpression { NodeType: ExpressionType.Convert } c ? c.Operand : a) is MemberExpression m
                     ? Path(m)
                     : throw new ArgumentException($"Expected properties, got: {expression}.")).ToArray(),
                 _ => throw new ArgumentException($"Expected a property or new {{ ... }} of properties, got: {expression}."),
             };
+        }
+
+        /// <summary>The properties with the names an anonymous type gives them, camelCased.</summary>
+        public static IReadOnlyList<(string Name, string Property)> Named(LambdaExpression expression)
+        {
+            var properties = Of(expression);
+            return expression.Body is NewExpression { Members: { } members }
+                ? properties.Select((p, i) => (Naming.Camel(members[i].Name), p)).ToList()
+                : properties.Select(p => (Naming.Camel(p), p)).ToList();
         }
 
         static string Path(MemberExpression member)
