@@ -359,6 +359,7 @@ namespace SW.EfCoreExtensions
 
             foreach (var set in sets.Values)
             {
+                if (set.RootEntry != null && set.RootConfiguration.Unrecorded?.Invoke(set.RootEntry.Entity) == true) continue;
                 var changes = Changes(set);
                 FoldMatches(changes);
                 foreach (var change in changes.Where(c => c.Rows != null).ToList())

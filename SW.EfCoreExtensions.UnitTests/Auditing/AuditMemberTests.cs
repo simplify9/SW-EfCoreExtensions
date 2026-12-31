@@ -81,7 +81,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         {
             a.Root<Client>("client");
             a.Root<Job>("job");
-            a.Root<Bill>("bill").Json<BillTerms>(b => b.Terms).Json<BillStep>(b => b.Steps, "step", s => s.Code, s => s.Code)
+            a.Root<Bill>("bill").UnrecordedWhile(b => b.Status == "Unconfirmed").Json<BillTerms>(b => b.Terms).Json<BillStep>(b => b.Steps, "step", s => s.Code, s => s.Code)
                 .Reference("Terms.PolicyId", "policy").Kind("date", "Terms.From");
             a.Entity<Fee>("fee").Label(f => f.ClientId).MemberOf<Bill>(limit: 3).Otherwise<Client>().NamedWhen(f => f.Amount < 0, "refund");
             a.Entity<Waiver>("waiver").Within<Job>().Within<Client>().Otherwise<Client>();
@@ -237,6 +237,17 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                 await Edit(db => Task.FromResult(db.Add(new Settlement { BillId = 1, Amount = 3, Receipt = new Receipt { Reference = "WIRE 7" } }))));
             CollectionAssert.AreEqual(new[] { "bill 1: Removed settlement 1,1 [amount 3.0>, receipt.reference WIRE 7>]" },
                 await Edit(async db => db.Remove(await db.Set<Settlement>().Include(x => x.Receipt).SingleAsync())));
+        }
+
+        [TestMethod]
+        public async Task A_record_that_may_be_thrown_away_is_recorded_from_when_it_is_confirmed()
+        {
+            Assert.AreEqual(0, (await Edit(db => { db.Add(new Bill { Id = 9, Status = "Unconfirmed" }); return Task.CompletedTask; })).Length);
+            Assert.AreEqual("bill 9: Modified bill 9 [status Unconfirmed>Open]", (await Edit(async db => (await db.Set<Bill>().SingleAsync(b => b.Id == 9)).Status = "Open")).Single());
+            Assert.AreEqual("bill 9: Removed bill 9 [status Open>]", (await Edit(async db => db.Remove(await db.Set<Bill>().SingleAsync(b => b.Id == 9)))).Single());
+
+            await Edit(db => { db.Add(new Bill { Id = 9, Status = "Unconfirmed" }); return Task.CompletedTask; });
+            Assert.AreEqual(0, (await Edit(async db => db.Remove(await db.Set<Bill>().SingleAsync(b => b.Id == 9)))).Length);
         }
 
         [TestMethod]
