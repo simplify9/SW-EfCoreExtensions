@@ -172,6 +172,16 @@ namespace SW.EfCoreExtensions
 
         internal AuditEntityBuilder(AuditEntityConfiguration entity) => this.entity = entity;
 
+        /// <summary>
+        /// For a class owned in several lists: what its rows are called in the list at <paramref name="path"/>, the
+        /// navigations that lead there from the class that isn't owned (<c>"Billing.Contacts"</c>).
+        /// </summary>
+        public AuditEntityBuilder<T> NamedIn(string path, string name)
+        {
+            entity.Places[path] = name;
+            return this;
+        }
+
         /// <summary>The properties whose values name a row on screen, joined by " / ".</summary>
         public AuditEntityBuilder<T> Label(Expression<Func<T, object>> properties)
         {
@@ -390,6 +400,8 @@ namespace SW.EfCoreExtensions
         public IReadOnlyList<string> LabelProperties { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> MatchProperties { get; set; }
         /// <summary>The roots whose history it is in; empty for all.</summary>
+        /// <summary>For an owned class: its name by the navigations that lead to it.</summary>
+        public Dictionary<string, string> Places { get; } = new(StringComparer.Ordinal);
         public HashSet<Type> Within { get; } = new();
         public HashSet<string> Ignored { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> FieldNames { get; } = new(StringComparer.Ordinal);
@@ -464,6 +476,19 @@ namespace SW.EfCoreExtensions
         public IEntityType EntityType { get; init; }
         public IReadOnlyList<AuditRootPath> Paths { get; init; }
 
+        /// <summary>Its audit name: the entity's, or the one given to the place that owns it.</summary>
+        public string Name => name ??= Configuration.Places.GetValueOrDefault(Place(EntityType) ?? "", Configuration.Name);
+        string name;
+
+        /// <summary>The navigations from the class that isn't owned to this one; null for one that isn't owned either.</summary>
+        internal static string Place(IEntityType type)
+        {
+            string place = null;
+            for (var ownership = type.FindOwnership(); ownership != null; ownership = ownership.PrincipalEntityType.FindOwnership())
+                place = ownership.PrincipalToDependent?.Name + (place == null ? null : "." + place);
+            return place;
+        }
+
         /// <summary>
         /// Whether a property is written as a field. Never: keys, the foreign key that leads to the only root
         /// (it says where the row belongs, which the change set already says), shadow foreign keys,
@@ -523,6 +548,8 @@ namespace SW.EfCoreExtensions
                 foreach (var type in types)
                     if (FindPaths(type, roots).Where(p => entity.Within.Count == 0 || entity.Within.Contains(p.Root.Entity.ClrType)).ToList() is { Count: > 0 } paths)
                         Add(type, paths);
+                if (entity.Places.Keys.FirstOrDefault(p => types.All(t => ResolvedEntity.Place(t) != p)) is { } nowhere)
+                    throw new InvalidOperationException($"Nothing owns {entity.ClrType.Name} at {nowhere}.");
                 if (!types.Any(byEntityType.ContainsKey))
                     throw new InvalidOperationException(
                         $"{entity.ClrType.Name} is audited but no foreign key leads from it to a root " +

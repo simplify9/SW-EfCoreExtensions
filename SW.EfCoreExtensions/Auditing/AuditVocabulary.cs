@@ -27,14 +27,14 @@ namespace SW.EfCoreExtensions
 
                 if (entity.Configuration.Root?.CreatedByImport == true)
                     foreach (var child in model.Entities.Where(e => e != entity && e.Paths.Any(p => p.Root == entity.Configuration.Root)))
-                        listing.Fields[child.Configuration.Name + "Count"] = new AuditVocabularyEntry(null, null, null, "integer?");
+                        listing.Fields[child.Name + "Count"] = new AuditVocabularyEntry(null, null, null, "integer?");
 
                 foreach (var path in entity.Paths)
                 {
                     var root = path.Root.Name;
                     var leading = entity.FieldsLeadingTo(path).ToList();
                     foreach (var (field, line) in listing.Fields.Where(f => !leading.Contains(f.Key)))
-                        lines.Add(line with { Root = root, Entity = entity.Configuration.Name, Field = field });
+                        lines.Add(line with { Root = root, Entity = entity.Name, Field = field });
                     foreach (var (name, row) in listing.Rows)
                         foreach (var (field, line) in row.Fields)
                             lines.Add(line with { Root = root, Entity = name, Field = field });
