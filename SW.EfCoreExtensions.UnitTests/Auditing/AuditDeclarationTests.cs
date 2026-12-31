@@ -32,6 +32,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         public Dictionary<string, string> Codes { get; set; } = new();
         public PriceOptions Options { get; set; } = new();
         public string LayoutJson { get; set; }
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped] public string Published { get; set; }
         public List<PriceListBreak> Breaks { get; set; } = new();
     }
 
@@ -337,6 +338,29 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             }
             var edited = await Edit(p => p.Breaks[0].From = 5, withBreaks: true);
             Assert.AreEqual("break", edited.Changes.Single().Entity);
+        }
+
+        [TestMethod]
+        public async Task An_empty_value_can_stand_for_another_one()
+        {
+            var draft = AuditModel.Configure(a => a.Root<PriceList>("pricelist").Ignore(p => new { p.Title, p.Note })
+                .Json(p => p.LayoutJson).FieldName(p => p.LayoutJson, "layout").WhenNone(p => p.LayoutJson, p => p.Published));
+            async Task<string> Change(string from, string to, string published)
+            {
+                await using var db = Db();
+                var list = await db.Set<PriceList>().SingleAsync();
+                list.LayoutJson = from;
+                await db.SaveChangesAsync();
+                (list.LayoutJson, list.Published) = (to, published);
+                var sets = (await db.ChangeTracker.CaptureChangeSetsAsync(draft)).Complete();
+                return sets.Count == 0 ? "nothing" : string.Join(", ", sets.Single().Changes.Single().Fields.Select(f => $"{f.Key} {f.Value.Old}>{f.Value.New}"));
+            }
+            const string live = "{\"columns\":3,\"font\":\"A\"}", edited = "{\"columns\":4,\"font\":\"A\"}";
+
+            Assert.AreEqual("layout.columns 3>4", await Change(null, edited, live), "a first draft");
+            Assert.AreEqual("layout.columns 4>3", await Change(edited, null, live), "taken back");
+            Assert.AreEqual("nothing", await Change(edited, null, edited), "published as it is");
+            Assert.AreEqual("layout.columns 4>, layout.font A>", await Change(edited, null, null), "not said");
         }
 
         [TestMethod]

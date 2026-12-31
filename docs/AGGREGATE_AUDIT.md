@@ -49,6 +49,7 @@ public class ShopContext : DbContext
 | `.CreatedByImport()` | The root's creation says how many children it came with (`lineCount: 120`); children are written one by one only when they change later. Roots only. |
 | `.Secret(x => x.Password)` | Never written, old or new. The field is named in `AuditChange.Masked`. Members of owned or JSON values by dotted path: `.Secret("Options.Smtp.Password")`, `.Secret("Rows[].Token")`. |
 | `SecretKeys(key => …)` | The same for every dictionary and JSON key of the model that the predicate accepts. `.SecretKeys(x => x.Settings, key => …)` gives one dictionary a rule of its own instead: `_ => false` where the keys are codes that only look like a name. |
+| `.WhenNone(x => x.Draft, x => x.Published)` | What an empty value stands for: a draft that is empty while nothing differs from the published one. A change from or to empty is written as one from or to that value. |
 | `.Summarize(x => x.Body)` | A large value is written as `AuditValueSummary(Bytes, Hash)`. |
 | `.Json(x => x.Options)` | An object kept in one column (JSON through a converter, or JSON text) is written member by member: `options.footer.text`. |
 | `.Json(x => x.Prices, "price", p => new { p.Zone, p.Weight })` | A list of objects in one column is compared row by row (below). |

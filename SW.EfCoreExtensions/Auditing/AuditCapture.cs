@@ -440,7 +440,11 @@ namespace SW.EfCoreExtensions
                         raw.Snapshot[name] = (property.Name, value.CurrentValue);
                         if (property == flag && operation == AuditOperation.Removed) break;
                         if (!property.GetValueComparer().Equals(value.OriginalValue, value.CurrentValue))
-                            raw.Writer.Write(property.Name, name, value.OriginalValue, Snapshot(property, value.CurrentValue));
+                        {
+                            var none = entity.Configuration.Rules.GetValueOrDefault(property.Name)?.WhenNone;
+                            raw.Writer.Write(property.Name, name, value.OriginalValue ?? none?.Invoke(entry.Entity),
+                                value.CurrentValue == null ? none?.Invoke(entry.Entity) : Snapshot(property, value.CurrentValue));
+                        }
                         break;
                 }
             }
