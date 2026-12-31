@@ -136,6 +136,26 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         }
 
         [TestMethod]
+        public async Task An_entity_can_be_kept_to_the_history_of_some_of_the_roots_it_refers_to()
+        {
+            AuditModel Model(Action<AuditEntityBuilder<Agreement>> within) => AuditModel.Configure(a =>
+            {
+                a.Root<Buyer>("buyer");
+                a.Root<Tariff>("tariff");
+                within(a.Entity<Agreement>("agreement").Label(x => x.Service));
+            });
+            await using var db = Db();
+            (await db.Set<Buyer>().SingleAsync()).Agreements.Add(new Agreement { Service = "RAIL", TariffId = "T2", Discount = 1 });
+
+            var sets = (await db.ChangeTracker.CaptureChangeSetsAsync(Model(a => a.Within<Buyer>()))).Complete();
+            Assert.AreEqual("buyer ACME: Added agreement RAIL [discount >1, service >RAIL, tariffId >T2]", Say(sets.Single()));
+
+            Assert.ThrowsException<InvalidOperationException>(() => AuditModel.Configure(a => a.Root<Buyer>("buyer").Within<Tariff>()));
+            var gone = await Assert.ThrowsExceptionAsync<InvalidOperationException>(() => db.ChangeTracker.CaptureChangeSetsAsync(Model(a => a.Within<FormField>())));
+            StringAssert.Contains(gone.Message, "(FormField)");
+        }
+
+        [TestMethod]
         public async Task Another_tariff_for_the_same_service_is_one_change_for_the_buyer_and_a_move_between_the_tariffs()
         {
             // How an application saves such a list: every row is replaced.
