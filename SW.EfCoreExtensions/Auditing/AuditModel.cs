@@ -219,6 +219,18 @@ namespace SW.EfCoreExtensions
             FieldName(MemberNames.Single(property), auditName);
 
         /// <summary>
+        /// Only in the history of <typeparamref name="TRoot"/>; call it once per root. Without it, an entity is in the history
+        /// of every root its foreign keys lead to, and one of those may have far too many (all lines of one product). The
+        /// key to a root left out is a field like any other. Not for roots.
+        /// </summary>
+        public AuditEntityBuilder<T> Within<TRoot>() where TRoot : class
+        {
+            if (entity.Root != null) throw new InvalidOperationException($"{typeof(T).Name} is a root: its changes are in its own history.");
+            entity.Within.Add(typeof(TRoot));
+            return this;
+        }
+
+        /// <summary>
         /// Values that identify whom the record belongs to, for deciding who may read its history. The names are the
         /// ones given here: <c>x =&gt; new { CompanyId = x.OwnerId }</c>. Roots only.
         /// </summary>
@@ -377,6 +389,8 @@ namespace SW.EfCoreExtensions
         public AuditRootConfiguration Root { get; set; }
         public IReadOnlyList<string> LabelProperties { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> MatchProperties { get; set; }
+        /// <summary>The roots whose history it is in; empty for all.</summary>
+        public HashSet<Type> Within { get; } = new();
         public HashSet<string> Ignored { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, string> FieldNames { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, AuditFieldRule> Rules { get; } = new(StringComparer.Ordinal);
@@ -507,12 +521,12 @@ namespace SW.EfCoreExtensions
                 var types = Model.FindEntityTypes(entity.ClrType).ToList();
                 if (types.Count == 0) Find(entity.ClrType);
                 foreach (var type in types)
-                    if (FindPaths(type, roots) is { Count: > 0 } paths)
+                    if (FindPaths(type, roots).Where(p => entity.Within.Count == 0 || entity.Within.Contains(p.Root.Entity.ClrType)).ToList() is { Count: > 0 } paths)
                         Add(type, paths);
                 if (!types.Any(byEntityType.ContainsKey))
                     throw new InvalidOperationException(
                         $"{entity.ClrType.Name} is audited but no foreign key leads from it to a root " +
-                        $"({string.Join(", ", roots.Keys.Select(r => r.ClrType.Name))}).");
+                        $"({string.Join(", ", entity.Within.Count > 0 ? entity.Within.Select(t => t.Name) : roots.Keys.Select(r => r.ClrType.Name))}).");
 
                 void Add(IEntityType type, IReadOnlyList<AuditRootPath> paths) =>
                     byEntityType[type] = new ResolvedEntity { Configuration = entity, EntityType = type, Paths = paths };
