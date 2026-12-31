@@ -386,10 +386,11 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         }
 
         [TestMethod]
-        public void A_root_is_found_by_its_name_and_a_label_of_one_field_is_told()
+        public void An_entity_is_found_by_its_name_and_a_label_of_one_field_is_told()
         {
-            Assert.AreEqual(new AuditRootType("order", typeof(Order), "Number", null), AuditDbContext.Audit.FindRoot("order"));
-            Assert.IsNull(AuditDbContext.Audit.FindRoot("line"), "a child is no root");
+            Assert.AreEqual(new AuditEntityType("order", typeof(Order), "Number", null), AuditDbContext.Audit.Find("order"));
+            Assert.AreEqual(new AuditEntityType("line", typeof(OrderLine), "Sku", null), AuditDbContext.Audit.Find("line"));
+            Assert.IsNull(AuditDbContext.Audit.Find("customer"));
 
             var labels = AuditDbContext.Audit.Describe(db.Model).Where(l => l.IsLabel).Select(l => $"{l.Entity}.{l.Field}").ToList();
             CollectionAssert.AreEquivalent(new[] { "line.sku", "parcel.number", "parcelItem.sku" }, labels);
