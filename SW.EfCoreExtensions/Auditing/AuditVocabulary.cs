@@ -103,7 +103,8 @@ namespace SW.EfCoreExtensions
                 else if (kind == null && depth > 0 && Kind(type) == "object")
                 {
                     foreach (var member in AuditFieldWriter.Properties(type))
-                        Member(clrPath + "." + member.Name, name + "." + Naming.Camel(member.Name), member.Name, member.PropertyType, depth - 1);
+                        Member(clrPath + "." + member.Name, entity.FieldNames.TryGetValue(clrPath + "." + member.Name, out var pinned) ? pinned : name + "." + Naming.Camel(member.Name),
+                            member.Name, member.PropertyType, depth - 1);
                     return;
                 }
                 else if (kind == null && rule?.Depth > 0 && type == typeof(string))

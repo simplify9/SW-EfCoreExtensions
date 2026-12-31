@@ -166,6 +166,21 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         }));
 
         [TestMethod]
+        public async Task A_name_is_pinned_inside_a_json_value_too_and_its_members_follow()
+        {
+            model = AuditModel.Configure(a => a.Root<PriceList>("pricelist").Secret(p => p.Password).Json(p => p.Options)
+                .Secret("Options.ApiKey").FieldName("Options.Footer", "foot").FieldName("Options.Footer.Lines", "rows"));
+
+            var set = await Edit(p => p.Options.Footer = new Footer { Text = "bye", Lines = 2 });
+            CollectionAssert.AreEquivalent(new[] { "foot.text", "rows" }, set.Changes.Single().Fields.Keys.ToArray());
+
+            await using var db = Db();
+            var fields = model.Describe(((DbContext)db).Model).Select(l => l.Field).ToList();
+            CollectionAssert.IsSubsetOf(new[] { "foot.text", "rows", "options.tags" }, fields);
+            Assert.IsFalse(fields.Any(f => f.StartsWith("options.footer")));
+        }
+
+        [TestMethod]
         public async Task A_json_list_reads_row_by_row_with_the_rows_own_keys()
         {
             var set = await Edit(p => p.Options.Prices = new() { P("Z3", 5, 30), P("Z1", 5, 11) }); // Z2 gone, order changed
