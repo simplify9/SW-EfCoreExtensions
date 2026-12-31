@@ -49,6 +49,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
         public decimal Weight { get; set; }
         public decimal Amount { get; set; }
         public string Token { get; set; }
+        public string Remark { get; set; }
     }
 
     public class Footer
@@ -87,7 +88,8 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
                 .Secret("Options.Prices[].Token")
                 .Json(p => p.LayoutJson, depth: 2);
             if (import) root.CreatedByImport();
-            a.Entity<PriceListBreak>("break").Json(b => b.Prices, "breakPrice", r => r.Zone);
+            a.Entity<PriceListBreak>("break").Json(b => b.Prices, "breakPrice", r => r.Zone)
+                .FieldName("Prices[].Weight", "kilos").Kind("money", "Prices[].Amount");
         });
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -173,6 +175,24 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             Assert.AreEqual(new AuditFieldChange(10m, 11m), modified.Fields["amount"]);
             Assert.AreEqual(30m, set.Changes.Single(c => c.Operation == AuditOperation.Added).Fields["amount"].New);
             Assert.AreEqual("Z2", set.Changes.Single(c => c.Operation == AuditOperation.Removed).Fields["zone"].Old);
+        }
+
+        [TestMethod]
+        public async Task An_empty_text_and_none_are_the_same_in_a_row()
+        {
+            var set = await Edit(p => p.Options.Prices = p.Options.Prices.Select(x => new Price { Zone = x.Zone, Weight = x.Weight, Amount = x.Amount + 1, Token = x.Token, Remark = "" }).ToList());
+            foreach (var change in set.Changes) CollectionAssert.AreEqual(new[] { "amount" }, change.Fields.Keys.ToArray());
+        }
+
+        [TestMethod]
+        public async Task A_rows_field_can_be_pinned_and_typed_by_its_path()
+        {
+            await using var db = Db();
+            var lines = model.Describe(((DbContext)db).Model).Select(l => l.ToString()).ToList();
+            CollectionAssert.IsSubsetOf(new[] { "pricelist\tbreakPrice\tkilos\tnumber?", "pricelist\tbreakPrice\tamount\tmoney?" }, lines, string.Join("\n", lines));
+
+            var row = (await Edit(p => p.Breaks[0].Prices.ForEach(x => x.Weight++), withBreaks: true)).Changes.First(c => c.Entity == "breakPrice");
+            CollectionAssert.AreEqual(new[] { "kilos" }, row.Fields.Keys.ToArray());
         }
 
         [TestMethod]
