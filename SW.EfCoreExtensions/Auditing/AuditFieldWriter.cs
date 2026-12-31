@@ -122,7 +122,7 @@ namespace SW.EfCoreExtensions
                     after.TryGetValue(key, out var b);
                     var path = clrPath + "." + key;
                     if (entity.Ignored.Contains(path)) continue;
-                    var field = name + "." + (old is IDictionary or JObject || @new is IDictionary or JObject ? key : Naming.Camel(key));
+                    var field = entity.FieldNames.TryGetValue(path, out var pinned) ? pinned : name + "." + (old is IDictionary or JObject || @new is IDictionary or JObject ? key : Naming.Camel(key));
                     if ((secretKey ?? model.SecretKey)?.Invoke(key) == true)
                     {
                         if (!Same(a, b)) Masked.Add(field);

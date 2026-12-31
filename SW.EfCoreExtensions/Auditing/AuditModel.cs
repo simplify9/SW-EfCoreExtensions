@@ -206,8 +206,8 @@ namespace SW.EfCoreExtensions
 
         /// <summary>
         /// Pins a property's (or owned navigation's) audit name, so a C# rename doesn't change what
-        /// history says. Owned members by dotted CLR path: <c>"Consignee.City"</c>. Fields of a JSON list's rows:
-        /// <c>"Prices[].ZIP"</c>.
+        /// history says. Members of owned and JSON values by dotted CLR path: <c>"Consignee.City"</c>, and theirs follow.
+        /// Fields of a JSON list's rows: <c>"Prices[].ZIP"</c>.
         /// </summary>
         public AuditEntityBuilder<T> FieldName(string property, string auditName)
         {
