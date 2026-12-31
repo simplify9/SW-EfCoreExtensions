@@ -87,7 +87,7 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             a.Root<Job>("job");
             a.Root<Bill>("bill").UnrecordedWhile(b => b.Status == "Unconfirmed").Json<BillTerms>(b => b.Terms).Json<BillStep>(b => b.Steps, "step", s => s.Code, s => s.Code)
                 .Reference("Terms.PolicyId", "policy").Reference("ReplacesId", "bill").Kind("date", "Terms.From");
-            a.Entity<Fee>("fee").Label(f => f.ClientId).MatchBy(f => new { f.ClientId, f.JobId }).MemberOf<Bill>(limit: 3).Otherwise<Client>().NamedWhen(f => f.Amount < 0, "refund");
+            a.Entity<Fee>("fee").Label(f => f.ClientId).MatchBy(f => new { f.ClientId, f.JobId }).MemberOf<Bill>(limit: 3).Otherwise<Client>().NamedWhen(f => f.Amount < 0, "refund").Except(f => f.Amount == 999);
             a.Entity<Waiver>("waiver").Within<Job>().Within<Client>().Otherwise<Client>();
             a.Entity<Settlement>("settlement").With(x => new { x.Receipt.Reference });
         });
@@ -261,6 +261,17 @@ namespace SW.EfCoreExtensions.UnitTests.Auditing
             Assert.IsTrue(BillingDbContext.Audit.Describe(db.Model).Any(l => l is { Root: "job", Entity: "refund", Field: "amount" }));
             Assert.AreEqual(typeof(Fee), BillingDbContext.Audit.Find("refund").ClrType);
             Assert.ThrowsException<InvalidOperationException>(() => AuditModel.Configure(a => a.Root<Bill>("bill").NamedWhen(_ => true, "other")));
+        }
+
+        [TestMethod]
+        public async Task Some_rows_are_nobodys_business()
+        {
+            CollectionAssert.AreEqual(new[] { "job J1: Added fee 4 [amount >2, clientId >ACME]" }, await Edit(db =>
+            {
+                db.AddRange(new Fee { ClientId = "ACME", JobId = "J1", Amount = 999 }, new Fee { ClientId = "ACME", JobId = "J1", Amount = 2 });
+                return Task.CompletedTask;
+            }));
+            Assert.ThrowsException<InvalidOperationException>(() => AuditModel.Configure(a => a.Root<Bill>("bill").Except(_ => true)));
         }
 
         [TestMethod]
