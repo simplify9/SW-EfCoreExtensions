@@ -332,6 +332,17 @@ namespace SW.EfCoreExtensions
             return this;
         }
 
+        /// <summary>
+        /// Nothing is written of a root while this holds, its removal included: for a record that is thrown away with its
+        /// data unless something confirms it (a sign-up whose email nobody verified). Its history starts with the save
+        /// after which it no longer holds. Roots only; it is asked of a root that is loaded.
+        /// </summary>
+        public AuditEntityBuilder<T> UnrecordedWhile(Func<T, bool> holds)
+        {
+            OnRoot(nameof(UnrecordedWhile)).Unrecorded = e => holds((T)e);
+            return this;
+        }
+
         /// <summary>Never written, old or new: the change only names the field (<see cref="AuditChange.Masked"/>).</summary>
         public AuditEntityBuilder<T> Secret(Expression<Func<T, object>> properties)
         {
@@ -540,6 +551,7 @@ namespace SW.EfCoreExtensions
         public IReadOnlyList<(string Name, string Property)> Scope { get; set; } = Array.Empty<(string, string)>();
         public List<(string Type, string Property)> Links { get; } = new();
         public bool CreatedByImport { get; set; }
+        public Func<object, bool> Unrecorded { get; set; }
 
         /// <summary>What a change set says about its root beside the primary key.</summary>
         public IEnumerable<string> DescribingProperties =>
