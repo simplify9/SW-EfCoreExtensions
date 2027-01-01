@@ -211,6 +211,17 @@ namespace SW.EfCoreExtensions
         }
 
         /// <summary>
+        /// Rows of this class that are never written: what the application keeps for itself among what people enter (a
+        /// session's id among an order's references). Not for roots.
+        /// </summary>
+        public AuditEntityBuilder<T> Except(Func<T, bool> rows)
+        {
+            if (entity.Root != null) throw new InvalidOperationException($"{typeof(T).Name} is a root: use {nameof(UnrecordedWhile)}.");
+            entity.Excepted = e => rows((T)e);
+            return this;
+        }
+
+        /// <summary>
         /// The properties whose values name a row on screen, joined by " / ". Also one of what the row owns or, when it is
         /// loaded, points at: <c>x => x.Lot.ProductId</c>.
         /// </summary>
@@ -514,6 +525,7 @@ namespace SW.EfCoreExtensions
         public IReadOnlyList<string> LabelProperties { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> MatchProperties { get; set; }
         public List<(Func<object, bool> When, string Name)> NamesWhen { get; } = new();
+        public Func<object, bool> Excepted { get; set; }
         /// <summary>For an owned class: its name by the navigations that lead to it.</summary>
         public Dictionary<string, string> Places { get; } = new(StringComparer.Ordinal);
         /// <summary>The roots whose history it is in; empty for all.</summary>

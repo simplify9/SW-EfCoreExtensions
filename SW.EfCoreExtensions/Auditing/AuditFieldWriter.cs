@@ -83,7 +83,8 @@ namespace SW.EfCoreExtensions
 
         void Write(string clrPath, string name, object old, object @new, int depth, Func<string, bool> secretKey)
         {
-            if (old == null && @new == null) return;
+            // No list and an empty one are the same to whoever reads it.
+            if (old is null or ICollection { Count: 0 } && @new is null or ICollection { Count: 0 }) return;
             entity.Rules.TryGetValue(clrPath, out var rule);
             if (rule != null)
             {
